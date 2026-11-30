@@ -1,6 +1,7 @@
 nav {
   display: flex;
   justify-content: center;
+  flex-wrap: wrap;
   gap: 24px;
   padding: 16px;
   border-bottom: 1px solid var(--border);
@@ -114,6 +115,15 @@ figure {
     gap: 8px;
     cursor: pointer;
   }
+}
+
+.card .stop {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text-h);
 }
 
 .stack {

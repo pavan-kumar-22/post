@@ -85,36 +85,31 @@ function hasWindowsTerminal() {
   return spawnSync('where', ['wt.exe']).status === 0;
 }
 
-/** Windows Terminal commands that lay eight apps out as 4 columns by 2 rows. */
+/** Windows Terminal commands that lay the apps out in columns of two. */
 function terminalArguments(pane) {
-  const [a, b, c, d, e, f, g, h] = apps.map(pane);
+  const panes = apps.map(pane);
+  const columns = Math.ceil(panes.length / 2);
   const split = (direction, size, target) => [
     ';',
     'split-pane',
     direction,
     '--size',
-    size,
+    size.toFixed(3),
     ...target,
   ];
-  const left = [';', 'move-focus', 'left'];
-  return [
-    '--window',
-    'new',
-    '--maximized',
-    'new-tab',
-    ...a,
-    ...split('-V', '0.75', b),
-    ...split('-V', '0.667', c),
-    ...split('-V', '0.5', d),
-    // Halve each column, working from the right.
-    ...split('-H', '0.5', h),
-    ...left,
-    ...split('-H', '0.5', g),
-    ...left,
-    ...split('-H', '0.5', f),
-    ...left,
-    ...split('-H', '0.5', e),
-  ];
+  const args = ['--window', 'new', '--maximized', 'new-tab', ...panes[0]];
+  // Equal columns: each split takes what the remaining columns need.
+  for (let i = 1; i < columns; i++) {
+    const remaining = columns - i;
+    args.push(...split('-V', remaining / (remaining + 1), panes[i]));
+  }
+  // Halve the columns, working from the right.
+  for (let column = columns - 1; column >= 0; column--) {
+    const below = panes[columns + column];
+    if (below) args.push(...split('-H', 0.5, below));
+    if (column > 0) args.push(';', 'move-focus', 'left');
+  }
+  return args;
 }
 
 const ports = task === 'dev' ? await choosePorts() : {};

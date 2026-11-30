@@ -19,6 +19,7 @@ export const apps = [
   service('storage', 'storage-service', 'STORAGE_SERVICE_PORT', 4004),
   service('maps', 'maps-service', 'MAPS_SERVICE_PORT', 4005),
   service('delhivery', 'delhivery-service', 'DELHIVERY_SERVICE_PORT', 4006),
+  service('uber', 'uber-service', 'UBER_SERVICE_PORT', 4007),
   {
     name: 'web',
     folder: 'frontend',
