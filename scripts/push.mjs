@@ -1,9 +1,7 @@
-// Commits and pushes this repository and the separate ../backend repository.
+// Commits and pushes this repository.
 //   npm run push -- "your message"
 //   npm run push -- --dry-run      (only shows what would be sent)
 import { spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { join } from 'node:path';
 import { root } from './apps.mjs';
 
 const dryRun = process.argv.includes('--dry-run');
@@ -13,9 +11,7 @@ const message = process.argv
   .join(' ')
   .trim();
 
-const repositories = [root, join(root, '../backend')].filter((folder) =>
-  existsSync(join(folder, '.git')),
-);
+const repositories = [root];
 
 /** Runs git without a shell, so the message needs no escaping. */
 function git(folder, args, show = false) {
@@ -39,7 +35,7 @@ if (!message && !dryRun) {
   process.exit(1);
 }
 
-// Check every repository before changing any of them.
+// Check for private files before changing anything.
 for (const folder of repositories) {
   const changed = git(folder, ['status', '--porcelain', '-uall'])
     .split('\n')
@@ -68,4 +64,4 @@ for (const folder of repositories) {
   }
   git(folder, ['push'], true);
 }
-console.log('\nAll repositories are pushed.');
+console.log('\nPushed.');

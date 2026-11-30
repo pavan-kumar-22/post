@@ -114,8 +114,7 @@ Set daily quotas in Google Cloud to limit cost.
 npm run push -- "your message"
 ```
 
-Commits and pushes this repository and the separate `../backend` repository.
-`npm run push -- --dry-run` only lists the changes. It stops if a `.env` file or
+Commits and pushes this repository. `npm run push -- --dry-run` only lists the changes. It stops if a `.env` file or
 `node_modules` would be uploaded.
 
 ## API

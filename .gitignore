@@ -14,6 +14,9 @@ coverage/
 # Test mode image uploads
 storage-service/uploads/
 
+# Settings for this computer only
+.vscode/
+
 # Logs and OS files
 *.log
 .DS_Store
