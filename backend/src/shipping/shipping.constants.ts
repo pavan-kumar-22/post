@@ -1,0 +1,2 @@
+export const SHIPPING_SERVICE = Symbol('SHIPPING_SERVICE');
+export const DELHIVERY_SERVICE = Symbol('DELHIVERY_SERVICE');
