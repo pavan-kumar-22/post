@@ -1,0 +1,20 @@
+# Installed packages, in every folder
+node_modules/
+
+# Build output
+dist/
+coverage/
+*.tsbuildinfo
+
+# Secrets: never commit these (the .env.example files are safe)
+.env
+.env.*
+!.env.example
+
+# Test mode image uploads
+storage-service/uploads/
+
+# Logs and OS files
+*.log
+.DS_Store
+Thumbs.db

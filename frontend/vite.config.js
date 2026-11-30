@@ -5,12 +5,13 @@ import { defineConfig } from 'vite'
 export default defineConfig({
   plugins: [react()],
   server: {
-    port: 5180,
+    // The launcher passes other ports when the usual ones are busy.
+    port: Number(process.env.WEB_PORT ?? 5180),
     // Cashfree returns the buyer to this port, so don't silently pick another.
     strictPort: true,
     proxy: {
       '/api': {
-        target: 'http://localhost:3000',
+        target: `http://localhost:${process.env.API_PORT ?? 3000}`,
         rewrite: (path) => path.replace(/^\/api/, ''),
       },
     },
