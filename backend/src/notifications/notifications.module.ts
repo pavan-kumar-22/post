@@ -1,10 +1,12 @@
 import { Module } from '@nestjs/common';
 import { ClientsModule, Transport } from '@nestjs/microservices';
+import { CommerceModule } from '../commerce/commerce.module.js';
 import { NOTIFICATION_SERVICE } from './notifications.constants.js';
 import { NotificationsController } from './notifications.controller.js';
 
 @Module({
   imports: [
+    CommerceModule,
     ClientsModule.registerAsync([
       {
         name: NOTIFICATION_SERVICE,

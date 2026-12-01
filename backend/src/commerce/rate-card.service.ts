@@ -2,7 +2,9 @@ import {
   BadRequestException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
+import { ConfigService } from './config.service.js';
 import { DatabaseService } from './database.service.js';
 import { BASES_FOR, materialsFor } from './materials.js';
 import type { Material, MaterialRule } from './materials.js';
@@ -62,7 +64,10 @@ function checkRules(unit: PricingUnit, rules: MaterialRule[]) {
 /** Our price list for home services, and the calculator built on it. */
 @Injectable()
 export class RateCardService {
-  constructor(private readonly db: DatabaseService) {}
+  constructor(
+    private readonly db: DatabaseService,
+    @Optional() private readonly config?: ConfigService,
+  ) {}
 
   /** What the website shows: selling prices only. */
   async publicItems() {
@@ -168,7 +173,6 @@ export class RateCardService {
           units: line.qty,
           ratePaise: line.ratePaise,
           amountPaise,
-          // Charges such as transport: assume they cost what we charge.
           costPaise: line.costPaise ?? amountPaise,
         };
       }
@@ -187,7 +191,6 @@ export class RateCardService {
         ...line,
         units: measured,
       });
-      // With a material list, cost comes from what must actually be bought.
       if (materials.length) {
         priced.costPaise =
           materials.reduce((sum, m) => sum + m.costPaise!, 0) +
@@ -205,7 +208,11 @@ export class RateCardService {
       };
     });
     const subtotal = priced.reduce((sum, line) => sum + line.amountPaise, 0);
-    return { lines: priced, ...withGst(subtotal, gstPercent()) };
+    const cfg = await this.config?.get().catch(() => undefined);
+    return {
+      lines: priced,
+      ...withGst(subtotal, cfg?.serviceGstPercent ?? gstPercent()),
+    };
   }
 
   /** The public calculator: an estimate, before any site visit. */

@@ -6,8 +6,10 @@ import {
   Param,
   Post,
   Query,
+  UseGuards,
 } from '@nestjs/common';
 import { ClientProxy } from '@nestjs/microservices';
+import { SignedInOrAdminKey } from '../commerce/auth.js';
 import { callService } from '../rpc.js';
 import { DELHIVERY_SERVICE, SHIPPING_SERVICE } from './shipping.constants.js';
 import {
@@ -64,9 +66,8 @@ export class ShippingController {
     return this.send(provider, 'shipping.serviceability', query);
   }
 
-  // No sign-in yet: this creates real orders, so add authentication
-  // before exposing it publicly.
   @Post('orders')
+  @UseGuards(SignedInOrAdminKey('ADMIN', 'SHOP_OWNER'))
   createOrder(
     @Body({ schema: createShipmentSchema })
     { provider, ...order }: CreateShipment,

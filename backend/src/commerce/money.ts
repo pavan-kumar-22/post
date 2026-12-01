@@ -5,6 +5,12 @@ export function commission(amountPaise: number, rateBps: number) {
   return Math.round((amountPaise * rateBps) / 10_000);
 }
 
+/** GST added on top of an exclusive price; 1800 bps = 18%. */
+export function gstFromExclusive(amountPaise: number, gstBps: number) {
+  if (gstBps <= 0 || amountPaise <= 0) return 0;
+  return Math.round((amountPaise * gstBps) / 10_000);
+}
+
 export const OWN_DELIVERY = {
   basePaise: 2000,
   freeKm: 2,

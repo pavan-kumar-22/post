@@ -5,10 +5,12 @@ import {
   Inject,
   Post,
   UploadedFile,
+  UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
 import { ClientProxy } from '@nestjs/microservices';
 import { FileInterceptor } from '@nestjs/platform-express';
+import { SignedInOrAdminKey } from '../commerce/auth.js';
 import { callService } from '../rpc.js';
 import { STORAGE_SERVICE } from './uploads.constants.js';
 
@@ -24,8 +26,8 @@ export class UploadsController {
     return callService(this.client, 'storage.mode', {});
   }
 
-  // No sign-in yet: add authentication before exposing this publicly.
   @Post()
+  @UseGuards(SignedInOrAdminKey())
   @UseInterceptors(
     FileInterceptor('file', { limits: { fileSize: MAX_BYTES, files: 1 } }),
   )

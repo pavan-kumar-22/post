@@ -1,6 +1,6 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { DatabaseService } from './database.service.js';
-import { ownDeliveryFee } from './money.js';
+import { gstFromExclusive, ownDeliveryFee } from './money.js';
 import { ProvidersService } from './providers.service.js';
 import type { Address, Checkout, DeliveryMethod } from './schemas.js';
 
@@ -22,6 +22,9 @@ export interface CartLine {
   name: string;
   qty: number;
   unitPaise: number;
+  gstBps: number;
+  taxPaise: number;
+  hsnCode: string;
   weightGrams: number;
 }
 
@@ -29,6 +32,7 @@ export interface ShopCart {
   shop: Shop;
   lines: CartLine[];
   subtotalPaise: number;
+  taxPaise: number;
 }
 
 export interface DeliveryOption {
@@ -73,6 +77,7 @@ export class CheckoutService {
         shopId: cart.shop.id,
         shopName: cart.shop.name,
         subtotalPaise: cart.subtotalPaise,
+        taxPaise: cart.taxPaise,
         items: cart.lines,
         delivery: await this.deliveryOptions(cart, address),
       })),
@@ -90,11 +95,13 @@ export class CheckoutService {
       shop_id: string;
       name: string;
       price_paise: number;
+      gst_bps: number;
+      hsn_code: string;
       weight_grams: number;
       available: number;
     }>(
-      `SELECT p.id, p.shop_id, p.name, p.price_paise, p.weight_grams,
-              st.on_hand - st.reserved AS available
+      `SELECT p.id, p.shop_id, p.name, p.price_paise, p.gst_bps, p.hsn_code,
+              p.weight_grams, st.on_hand - st.reserved AS available
          FROM ~.products p
          JOIN ~.shops s ON s.id = p.shop_id AND s.active
          JOIN ~.stock st ON st.product_id = p.id
@@ -118,11 +125,15 @@ export class CheckoutService {
               `Only ${product.available} left of ${product.name}`,
             );
           }
+          const lineTotal = qty * product.price_paise;
           return {
             productId: product.id,
             name: product.name,
             qty,
             unitPaise: product.price_paise,
+            gstBps: product.gst_bps ?? 0,
+            taxPaise: gstFromExclusive(lineTotal, product.gst_bps ?? 0),
+            hsnCode: product.hsn_code ?? '',
             weightGrams: product.weight_grams,
           };
         });
@@ -133,6 +144,7 @@ export class CheckoutService {
           (sum, line) => sum + line.qty * line.unitPaise,
           0,
         ),
+        taxPaise: lines.reduce((sum, line) => sum + line.taxPaise, 0),
       };
     });
   }

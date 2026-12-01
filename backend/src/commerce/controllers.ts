@@ -15,29 +15,46 @@ import { AuthService, CurrentUser, SignedIn } from './auth.js';
 import type { User } from './auth.js';
 import { CatalogueService } from './catalogue.service.js';
 import { CheckoutService } from './checkout.service.js';
+import { CommissionsService } from './commissions.service.js';
+import { ConfigService } from './config.service.js';
 import { DatabaseService } from './database.service.js';
+import { DealersService } from './dealers.service.js';
 import { FulfilmentService } from './fulfilment.service.js';
 import { OrdersService } from './orders.service.js';
+import { PosService } from './pos.service.js';
 import { RateCardService } from './rate-card.service.js';
 import * as schemas from './schemas.js';
 import type {
   Assignment,
+  ChangeOrderCreate,
+  ChangeOrderDecision,
   Checkout,
+  DispatchLeads,
   Expense,
+  LeadResponse,
   Login,
   Measurements,
+  MilestonesSetup,
   NewCategory,
+  NewDealer,
   NewEnquiry,
   NewOrder,
   NewProduct,
   NewShop,
+  PlatformConfigUpdate,
+  PosSync,
   ProductChange,
   ProductSearch,
   Progress,
   Quote,
+  ReturnDecision,
+  ReturnRequest,
   ServiceItem,
   ServiceItemChange,
+  SettlementPay,
+  SettlementRun,
   ShopOrderAction,
+  SignContract,
   StaffMember,
   StockChange,
 } from './schemas.js';
@@ -71,6 +88,26 @@ export class AuthController {
   @UseGuards(SignedIn())
   async logout(@Req() request: Request) {
     await this.auth.logout(request);
+  }
+}
+
+/** Public platform config consumed by Customer, Worker, and Shop apps. */
+@Controller()
+export class ConfigController {
+  constructor(private readonly config: ConfigService) {}
+
+  @Get('app-config')
+  getConfig() {
+    return this.config.get();
+  }
+
+  @Patch('admin/app-config')
+  @UseGuards(SignedIn('ADMIN'))
+  updateConfig(
+    @CurrentUser() user: User,
+    @Body({ schema: schemas.platformConfigUpdate }) body: PlatformConfigUpdate,
+  ) {
+    return this.config.update(user.id, body);
   }
 }
 
@@ -112,7 +149,7 @@ export class RateCardController {
   }
 }
 
-/** The customer's cart and orders. */
+/** The customer's cart, orders, and returns. */
 @Controller()
 export class OrdersController {
   constructor(
@@ -147,6 +184,16 @@ export class OrdersController {
   get(@CurrentUser() user: User, @Param('id', { schema: id }) orderId: string) {
     return this.orders.get(user.id, orderId);
   }
+
+  @Post('shop-orders/:id/return')
+  @UseGuards(SignedIn())
+  requestReturn(
+    @CurrentUser() user: User,
+    @Param('id', { schema: id }) shopOrderId: string,
+    @Body({ schema: schemas.returnRequest }) body: ReturnRequest,
+  ) {
+    return this.orders.requestReturn(user.id, shopOrderId, body.reason);
+  }
 }
 
 @Controller('shop')
@@ -155,6 +202,7 @@ export class ShopController {
   constructor(
     private readonly catalogue: CatalogueService,
     private readonly fulfilment: FulfilmentService,
+    private readonly commissions: CommissionsService,
   ) {}
 
   @Get('summary')
@@ -209,6 +257,68 @@ export class ShopController {
   ) {
     return this.fulfilment.act(user.id, orderId, body.action);
   }
+
+  @Get('settlements')
+  async settlements(@CurrentUser() user: User) {
+    const shopId = await this.catalogue.shopOf(user.id);
+    return this.commissions.listSettlements(shopId);
+  }
+}
+
+@Controller('pos')
+@UseGuards(SignedIn('SHOP_OWNER'))
+export class PosController {
+  constructor(private readonly pos: PosService) {}
+
+  @Post('sync')
+  @HttpCode(200)
+  sync(
+    @CurrentUser() user: User,
+    @Body({ schema: schemas.posSync }) body: PosSync,
+  ) {
+    return this.pos.sync(user.id, body);
+  }
+
+  @Get('bills')
+  bills(@CurrentUser() user: User) {
+    return this.pos.shopBills(user.id);
+  }
+
+  @Get('summary')
+  summary(@CurrentUser() user: User) {
+    return this.pos.shopDaySummary(user.id);
+  }
+}
+
+@Controller('dealer')
+@UseGuards(SignedIn('DEALER'))
+export class DealerController {
+  constructor(private readonly dealers: DealersService) {}
+
+  @Get('leads')
+  leads(@CurrentUser() user: User) {
+    return this.dealers.myLeads(user);
+  }
+
+  @Post('leads/:id/respond')
+  @HttpCode(200)
+  respond(
+    @CurrentUser() user: User,
+    @Param('id', { schema: id }) leadId: string,
+    @Body({ schema: schemas.leadResponse }) body: LeadResponse,
+  ) {
+    return this.dealers.respond(user, leadId, body);
+  }
+
+  @Post('jobs/:id/quote')
+  @HttpCode(200)
+  quote(
+    @CurrentUser() user: User,
+    @Param('id', { schema: id }) enquiryId: string,
+    @Body({ schema: schemas.quote }) body: Quote,
+  ) {
+    return this.dealers.dealerQuote(user, enquiryId, body);
+  }
 }
 
 /** The customer's side of home services. */
@@ -230,7 +340,7 @@ export class EnquiriesController {
     return this.services.mine(user.id);
   }
 
-  /** Also used by the assigned staff member and admins. */
+  /** Also used by assigned staff, dealers, and admins. */
   @Get(':id')
   get(
     @CurrentUser() user: User,
@@ -255,6 +365,41 @@ export class EnquiriesController {
     @Param('id', { schema: id }) enquiryId: string,
   ) {
     return this.services.decide(user.id, enquiryId, false);
+  }
+
+  @Post(':id/contract/otp')
+  @HttpCode(200)
+  contractOtp(
+    @CurrentUser() user: User,
+    @Param('id', { schema: id }) enquiryId: string,
+  ) {
+    return this.services.requestContractOtp(user, enquiryId);
+  }
+
+  @Post(':id/contract/sign')
+  @HttpCode(200)
+  signContract(
+    @CurrentUser() user: User,
+    @Param('id', { schema: id }) enquiryId: string,
+    @Body({ schema: schemas.signContract }) body: SignContract,
+  ) {
+    return this.services.signContract(user, enquiryId, body);
+  }
+
+  @Post(':id/change-orders/:changeId/decide')
+  @HttpCode(200)
+  decideChangeOrder(
+    @CurrentUser() user: User,
+    @Param('id', { schema: id }) enquiryId: string,
+    @Param('changeId', { schema: id }) changeId: string,
+    @Body({ schema: schemas.changeOrderDecision }) body: ChangeOrderDecision,
+  ) {
+    return this.services.decideChangeOrder(
+      user.id,
+      enquiryId,
+      changeId,
+      body.approve,
+    );
   }
 
   @Post(':id/pay')
@@ -314,6 +459,15 @@ export class StaffController {
   ) {
     return this.services.addProgress(user, jobId, body);
   }
+
+  @Post(':id/change-orders')
+  changeOrder(
+    @CurrentUser() user: User,
+    @Param('id', { schema: id }) jobId: string,
+    @Body({ schema: schemas.changeOrderCreate }) body: ChangeOrderCreate,
+  ) {
+    return this.services.addChangeOrder(user, jobId, body);
+  }
 }
 
 @Controller('admin')
@@ -324,6 +478,10 @@ export class AdminController {
     private readonly services: ServicesService,
     private readonly db: DatabaseService,
     private readonly rates: RateCardService,
+    private readonly ordersService: OrdersService,
+    private readonly posService: PosService,
+    private readonly dealersService: DealersService,
+    private readonly commissionsService: CommissionsService,
   ) {}
 
   @Get('service-items')
@@ -369,6 +527,7 @@ export class AdminController {
     const [counts] = await this.db.query(
       `SELECT
          (SELECT count(*) FROM ~.shops)::int AS shops,
+         (SELECT count(*) FROM ~.dealers)::int AS dealers,
          (SELECT count(*) FROM ~.orders WHERE status = 'PAID')::int
            AS "paidOrders",
          (SELECT COALESCE(sum(refund_due_paise), 0) FROM ~.orders)::bigint
@@ -377,6 +536,64 @@ export class AdminController {
            AS "newEnquiries"`,
     );
     return { ...counts, accounts };
+  }
+
+  @Get('commissions')
+  commissions() {
+    return this.commissionsService.overview();
+  }
+
+  @Get('settlements')
+  settlements() {
+    return this.commissionsService.listSettlements();
+  }
+
+  @Post('settlements/run')
+  runSettlement(
+    @CurrentUser() user: User,
+    @Body({ schema: schemas.settlementRun }) body: SettlementRun,
+  ) {
+    return this.commissionsService.runSettlement(user.id, body);
+  }
+
+  @Post('settlements/:id/pay')
+  @HttpCode(200)
+  paySettlement(
+    @CurrentUser() user: User,
+    @Param('id', { schema: id }) settlementId: string,
+    @Body({ schema: schemas.settlementPay }) body: SettlementPay,
+  ) {
+    return this.commissionsService.markPaid(user.id, settlementId, body);
+  }
+
+  @Get('orders')
+  orders() {
+    return this.ordersService.allOrders();
+  }
+
+  @Get('pos-bills')
+  posBills() {
+    return this.posService.allBills();
+  }
+
+  @Get('returns')
+  returns() {
+    return this.ordersService.listReturns();
+  }
+
+  @Post('returns/:id/resolve')
+  @HttpCode(200)
+  resolveReturn(
+    @CurrentUser() user: User,
+    @Param('id', { schema: id }) returnId: string,
+    @Body({ schema: schemas.returnDecision }) body: ReturnDecision,
+  ) {
+    return this.ordersService.resolveReturn(user.id, returnId, body.approve);
+  }
+
+  @Get('shops')
+  shops() {
+    return this.catalogue.allShops();
   }
 
   @Post('categories')
@@ -399,6 +616,21 @@ export class AdminController {
     return this.catalogue.addStaff(body);
   }
 
+  @Get('dealers')
+  dealers() {
+    return this.dealersService.list();
+  }
+
+  @Post('dealers')
+  addDealer(@Body({ schema: schemas.newDealer }) body: NewDealer) {
+    return this.dealersService.register(body);
+  }
+
+  @Get('leads')
+  leads() {
+    return this.dealersService.allLeads();
+  }
+
   @Get('enquiries')
   enquiries() {
     return this.services.all();
@@ -411,6 +643,16 @@ export class AdminController {
     @Body({ schema: schemas.assignment }) body: Assignment,
   ) {
     return this.services.assign(enquiryId, body);
+  }
+
+  @Post('enquiries/:id/dispatch-leads')
+  @HttpCode(200)
+  dispatchLeads(
+    @CurrentUser() user: User,
+    @Param('id', { schema: id }) enquiryId: string,
+    @Body({ schema: schemas.dispatchLeads }) body: DispatchLeads,
+  ) {
+    return this.dealersService.dispatchLeads(user.id, enquiryId, body);
   }
 
   @Post('enquiries/:id/quote')
@@ -427,6 +669,24 @@ export class AdminController {
   @HttpCode(200)
   sendQuote(@Param('id', { schema: id }) enquiryId: string) {
     return this.services.sendQuote(enquiryId);
+  }
+
+  @Post('enquiries/:id/milestones')
+  setupMilestones(
+    @CurrentUser() user: User,
+    @Param('id', { schema: id }) enquiryId: string,
+    @Body({ schema: schemas.milestonesSetup }) body: MilestonesSetup,
+  ) {
+    return this.services.setupMilestones(user.id, enquiryId, body);
+  }
+
+  @Post('enquiries/:id/change-orders')
+  addChangeOrder(
+    @CurrentUser() user: User,
+    @Param('id', { schema: id }) enquiryId: string,
+    @Body({ schema: schemas.changeOrderCreate }) body: ChangeOrderCreate,
+  ) {
+    return this.services.addChangeOrder(user, enquiryId, body);
   }
 
   @Post('enquiries/:id/inspection')

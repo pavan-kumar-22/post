@@ -239,3 +239,64 @@ nav .divider {
 .error {
   color: #d92d20;
 }
+
+.card.wide.dashboard {
+  max-width: 1040px;
+}
+
+.tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.card button.tab {
+  background: var(--accent-bg);
+  color: var(--text-h);
+  border: 1px solid var(--border);
+  padding: 8px 14px;
+}
+
+.card button.tab.active {
+  background: var(--accent);
+  color: var(--bg);
+}
+
+.admin-section {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+}
+
+.kpi-box {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.table-wrap {
+  overflow-x: auto;
+}
+
+.row-inline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.badge {
+  font-size: 12px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+}

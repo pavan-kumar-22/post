@@ -118,8 +118,8 @@ export class PaymentsService {
       return { received: true };
     }
     // Ask Cashfree for the current state instead of trusting event order.
-    await this.syncStatus(orderId);
-    return { received: true };
+    const status = await this.syncStatus(orderId);
+    return { received: true, orderId, status };
   }
 
   private async findOrFail(orderId: string) {
@@ -133,5 +133,6 @@ export class PaymentsService {
   private async syncStatus(orderId: string) {
     const remote = await this.cashfree.getOrder(orderId);
     await this.orders.setStatus(orderId, remote.order_status);
+    return remote.order_status;
   }
 }

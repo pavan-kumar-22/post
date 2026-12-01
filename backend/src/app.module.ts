@@ -8,6 +8,7 @@ import { EmailModule } from './email/email.module.js';
 import { MapsModule } from './maps/maps.module.js';
 import { NotificationsModule } from './notifications/notifications.module.js';
 import { PaymentsModule } from './payments/payments.module.js';
+import { PdfModule } from './pdf/pdf.module.js';
 import { ShippingModule } from './shipping/shipping.module.js';
 import { SmsModule } from './sms/sms.module.js';
 import { UploadsModule } from './uploads/uploads.module.js';
@@ -34,6 +35,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     WhatsappModule,
     SmsModule,
     EmailModule,
+    PdfModule,
     CommerceModule,
   ],
   controllers: [AppController],

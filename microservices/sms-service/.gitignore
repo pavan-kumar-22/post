@@ -3,3 +3,4 @@
 *.tsbuildinfo
 *.log
 .env
+.sms-sessions.json

@@ -6,6 +6,7 @@ import {
 import { CatalogueService } from './catalogue.service.js';
 import { uberStop } from './checkout.service.js';
 import type { Shop } from './checkout.service.js';
+import { CommissionsService } from './commissions.service.js';
 import { DatabaseService } from './database.service.js';
 import type { Query } from './database.service.js';
 import { postLedger } from './ledger.js';
@@ -19,6 +20,7 @@ interface ShopOrder {
   shop_id: string;
   status: string;
   subtotal_paise: number;
+  tax_paise: number;
   delivery_method: DeliveryMethod;
   delivery_paise: number;
 }
@@ -30,15 +32,21 @@ export class FulfilmentService {
     private readonly db: DatabaseService,
     private readonly catalogue: CatalogueService,
     private readonly providers: ProvidersService,
+    private readonly commissions: CommissionsService,
   ) {}
 
   async orders(ownerId: string) {
     return this.db.query(
       `SELECT so.id, so.status, so.subtotal_paise AS "subtotalPaise",
+              so.tax_paise AS "taxPaise",
               so.delivery_method AS "deliveryMethod",
               so.delivery_paise AS "deliveryPaise",
-              so.delivery_ref AS "deliveryRef", o.address,
-              o.created_at AS "createdAt",
+              so.delivery_ref AS "deliveryRef",
+              so.tracking_url AS "trackingUrl",
+              so.accept_by AS "acceptBy",
+              so.commission_paise AS "commissionPaise",
+              so.settlement_id AS "settlementId",
+              o.address, o.created_at AS "createdAt",
               json_agg(json_build_object('name', i.name, 'qty', i.qty)) AS items
          FROM ~.shop_orders so
          JOIN ~.orders o ON o.id = so.order_id
@@ -60,6 +68,12 @@ export class FulfilmentService {
          FROM ~.shop_orders WHERE shop_id = $1`,
       [shopId],
     );
+    const [pos] = await this.db.query(
+      `SELECT count(*)::int AS "posBillsCount",
+              COALESCE(sum(total_paise), 0)::bigint AS "posSalesPaise"
+         FROM ~.pos_bills WHERE shop_id = $1`,
+      [shopId],
+    );
     const [payable] = await this.db.query(
       `SELECT COALESCE(sum(credit_paise - debit_paise), 0)::bigint
                 AS "payablePaise"
@@ -67,7 +81,7 @@ export class FulfilmentService {
         WHERE account = 'SHOP_PAYABLE' AND party_id = $1`,
       [shopId],
     );
-    return { ...totals, ...payable };
+    return { shopId, ...totals, ...pos, ...payable };
   }
 
   async act(ownerId: string, id: string, action: ShopOrderAction) {
@@ -135,7 +149,7 @@ export class FulfilmentService {
           [item.product_id, item.qty, order.order_id],
         );
       }
-      const amount = order.subtotal_paise + order.delivery_paise;
+      const amount = order.subtotal_paise + order.tax_paise + order.delivery_paise;
       await query(
         `UPDATE ~.orders SET refund_due_paise = refund_due_paise + $2
           WHERE id = $1`,
@@ -197,7 +211,6 @@ export class FulfilmentService {
 
     if (method === 'UBER') {
       const stops = { pickup: uberStop(shop), dropoff: uberStop(address) };
-      // The price shown at checkout has expired, so ask for a new quote.
       const { quoteId } = await this.providers.uberCall<{ quoteId: string }>(
         'delivery.quote',
         stops,
@@ -220,7 +233,6 @@ export class FulfilmentService {
     }>(method, 'shipping.create-order', {
       customer: {
         name: address.name,
-        // Couriers require an email; customers sign in with a phone only.
         email: process.env.COURIER_CONTACT_EMAIL || 'orders@example.com',
         phone: address.phone.slice(-10),
         address: address.street,
@@ -232,9 +244,8 @@ export class FulfilmentService {
         name: label,
         sku: order.id.slice(0, 8),
         units: 1,
-        price: order.subtotal_paise / 100,
+        price: (order.subtotal_paise + order.tax_paise) / 100,
       },
-      // A standard box; real sizes can be added to products later.
       parcel: { length: 20, breadth: 20, height: 10, weight: grams / 1000 },
       paymentMethod: 'Prepaid',
     });
@@ -265,22 +276,37 @@ export class FulfilmentService {
         (sum, item) => sum + commission(Number(item.amount), item.bps),
         0,
       );
+      const effectiveBps =
+        order.subtotal_paise > 0
+          ? Math.round((fee * 10_000) / order.subtotal_paise)
+          : 0;
       await query(
         'UPDATE ~.shop_orders SET commission_paise = $2 WHERE id = $1',
         [order.id, fee],
       );
-      // A shop delivering itself keeps the delivery fee.
+      await this.commissions.record(query, {
+        sourceType: 'SHOP_ORDER',
+        sourceId: order.id,
+        partyType: 'SHOP',
+        partyId: order.shop_id,
+        basePaise: order.subtotal_paise,
+        rateBps: effectiveBps,
+        commissionPaise: fee,
+      });
+
       const shopDelivered = order.delivery_method === 'SHOP';
       const delivery = order.delivery_paise;
+      const tax = order.tax_paise;
       await postLedger(query, `shop-order:${order.id}`, [
         {
           account: 'CUSTOMER_LIABILITY',
-          debit: order.subtotal_paise + delivery,
+          debit: order.subtotal_paise + tax + delivery,
         },
         {
           account: 'SHOP_PAYABLE',
           partyId: order.shop_id,
-          credit: order.subtotal_paise - fee + (shopDelivered ? delivery : 0),
+          credit:
+            order.subtotal_paise + tax - fee + (shopDelivered ? delivery : 0),
         },
         { account: 'COMMISSION_INCOME', credit: fee },
         { account: 'DELIVERY_INCOME', credit: shopDelivered ? 0 : delivery },

@@ -7,24 +7,26 @@ import { Field, Form, Problem } from './ui.jsx'
 export default function AdminShops() {
   const summary = useData('/admin/summary')
   const categories = useData('/categories')
-  const shops = useData('/shops')
+  const shops = useData('/admin/shops')
 
   return (
-    <>
-      <h2>Overview</h2>
+    <div className="admin-section">
+      <h2>Ledger &amp; Shop Overview</h2>
       <Problem text={summary.error} />
       {summary.data && (
         <>
           <p>
-            {summary.data.shops} shops · {summary.data.paidOrders} paid orders
-            · {summary.data.newEnquiries} new service requests · refunds due{' '}
+            {summary.data.shops} shops · {summary.data.dealers} dealers ·{' '}
+            {summary.data.paidOrders} paid orders · {summary.data.newEnquiries}{' '}
+            new service requests · refunds due{' '}
             {rupees(summary.data.refundDuePaise)}
           </p>
           {summary.data.accounts.map((row) => (
             <p className="price" key={row.account}>
               <span>{row.account.replaceAll('_', ' ')}</span>
               <span>
-                in {rupees(row.debitPaise)} · out {rupees(row.creditPaise)}
+                debit {rupees(row.debitPaise)} · credit{' '}
+                {rupees(row.creditPaise)}
               </span>
             </p>
           ))}
@@ -66,16 +68,49 @@ export default function AdminShops() {
             ...place,
             name: v.name,
             ownerPhone: v.ownerPhone,
+            ...(v.commission && {
+              commissionBps: Math.round(Number(v.commission) * 100),
+            }),
+            ownDelivery: v.ownDelivery === 'yes',
           })
           shops.reload()
           summary.reload()
         }}
       >
-        <h2>Shops</h2>
-        <p>{shops.data?.map((shop) => shop.name).join(', ') || 'None yet'}</p>
+        <h2>Shops ({shops.data?.length ?? 0})</h2>
+        {shops.data?.map((shop) => (
+          <p className="price" key={shop.id}>
+            <span>
+              <strong>{shop.name}</strong> ({shop.city} · {shop.pincode})
+              <br />
+              {shop.phone} · Own delivery: {shop.ownDelivery ? 'Yes' : 'No'}
+            </span>
+            <span>
+              {shop.commissionBps !== null
+                ? `${shop.commissionBps / 100}% override`
+                : 'Category rate'}
+            </span>
+          </p>
+        ))}
         <Field label="Owner's mobile number" name="ownerPhone" type="tel" />
         <AddressFields nameLabel="Shop name" />
+        <Field
+          label="Shop commission % override (optional)"
+          name="commission"
+          type="number"
+          min="0"
+          max="100"
+          step="0.01"
+          required={false}
+        />
+        <label>
+          Own shop delivery enabled
+          <select name="ownDelivery" defaultValue="yes">
+            <option value="yes">Yes</option>
+            <option value="no">No</option>
+          </select>
+        </label>
       </Form>
-    </>
+    </div>
   )
 }

@@ -11,19 +11,26 @@ import { SMS_SERVICE } from '../sms/sms.constants.js';
 import { AuthService } from './auth.js';
 import { CatalogueService } from './catalogue.service.js';
 import { CheckoutService } from './checkout.service.js';
+import { CommissionsService } from './commissions.service.js';
+import { ConfigService } from './config.service.js';
 import {
   AdminController,
   AuthController,
   CatalogueController,
+  ConfigController,
+  DealerController,
   EnquiriesController,
   OrdersController,
+  PosController,
   RateCardController,
   ShopController,
   StaffController,
 } from './controllers.js';
 import { DatabaseService } from './database.service.js';
+import { DealersService } from './dealers.service.js';
 import { FulfilmentService } from './fulfilment.service.js';
 import { OrdersService } from './orders.service.js';
+import { PosService } from './pos.service.js';
 import { ProvidersService } from './providers.service.js';
 import { RateCardService } from './rate-card.service.js';
 import { ServicesService } from './services.service.js';
@@ -40,7 +47,7 @@ const client = (name: symbol, prefix: string, port: number) => ({
   }),
 });
 
-/** The business itself: shops, orders and home services. */
+/** The business itself: shops, POS, orders, dealers, commissions and home services. */
 @Module({
   imports: [
     ClientsModule.registerAsync([
@@ -54,24 +61,38 @@ const client = (name: symbol, prefix: string, port: number) => ({
   ],
   controllers: [
     AuthController,
+    ConfigController,
     CatalogueController,
     RateCardController,
     OrdersController,
     ShopController,
+    PosController,
+    DealerController,
     EnquiriesController,
     StaffController,
     AdminController,
   ],
   providers: [
     DatabaseService,
+    ConfigService,
     ProvidersService,
     AuthService,
     CatalogueService,
     CheckoutService,
+    CommissionsService,
     OrdersService,
     FulfilmentService,
+    PosService,
+    DealersService,
     ServicesService,
     RateCardService,
+  ],
+  exports: [
+    DatabaseService,
+    ConfigService,
+    AuthService,
+    OrdersService,
+    ServicesService,
   ],
 })
 export class CommerceModule {}

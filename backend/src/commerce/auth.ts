@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import {
   BadRequestException,
   ForbiddenException,
@@ -14,7 +14,7 @@ import { DatabaseService } from './database.service.js';
 import { ProvidersService } from './providers.service.js';
 import type { Login } from './schemas.js';
 
-export type Role = 'ADMIN' | 'SHOP_OWNER' | 'FIELD_STAFF';
+export type Role = 'ADMIN' | 'SHOP_OWNER' | 'FIELD_STAFF' | 'DEALER' | 'RIDER';
 
 /** Everyone who signs in is a customer; roles add to that. */
 export interface User {
@@ -31,6 +31,14 @@ const hash = (token: string) =>
   createHash('sha256').update(token).digest('hex');
 const bearer = (request: Request) =>
   request.headers.authorization?.match(/^Bearer ([A-Za-z0-9_-]{20,})$/)?.[1];
+
+export function hasValidAdminKey(request: Request) {
+  const expected = process.env.ADMIN_KEY;
+  if (!expected) return false;
+  const given = Buffer.from(String(request.headers['x-admin-key'] ?? ''));
+  const key = Buffer.from(expected);
+  return given.length === key.length && timingSafeEqual(given, key);
+}
 
 @Injectable()
 export class AuthService {
@@ -75,8 +83,9 @@ export class AuthService {
       if (!used.length) throw new BadRequestException('Ask for a new code');
 
       const userId = await this.findOrCreate(query, pending.phone, name);
-      const adminPhone = process.env.ADMIN_PHONE?.slice(-10);
-      if (adminPhone && pending.phone.endsWith(adminPhone)) {
+      const rawAdmin = process.env.ADMIN_PHONE?.trim() ?? '';
+      const adminDigits = rawAdmin.slice(-10);
+      if (adminDigits.length === 10 && pending.phone === `+91${adminDigits}`) {
         await query(
           `INSERT INTO ~.user_roles (user_id, role) VALUES ($1, 'ADMIN')
            ON CONFLICT DO NOTHING`,
@@ -138,6 +147,28 @@ export function SignedIn(...roles: Role[]) {
 
     async canActivate(context: ExecutionContext) {
       const request = context.switchToHttp().getRequest<AuthedRequest>();
+      const token = bearer(request);
+      const user = token ? await this.auth.userFor(token) : undefined;
+      if (!user) throw new UnauthorizedException('Please sign in');
+      if (roles.length && !roles.some((role) => user.roles.includes(role))) {
+        throw new ForbiddenException('You do not have access to this');
+      }
+      request.user = user;
+      return true;
+    }
+  }
+  return mixin(Guard);
+}
+
+/** Allows either a signed-in user with one of `roles` or a valid x-admin-key. */
+export function SignedInOrAdminKey(...roles: Role[]) {
+  @Injectable()
+  class Guard implements CanActivate {
+    constructor(readonly auth: AuthService) {}
+
+    async canActivate(context: ExecutionContext) {
+      const request = context.switchToHttp().getRequest<AuthedRequest>();
+      if (hasValidAdminKey(request)) return true;
       const token = bearer(request);
       const user = token ? await this.auth.userFor(token) : undefined;
       if (!user) throw new UnauthorizedException('Please sign in');

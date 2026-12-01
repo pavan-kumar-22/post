@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { ClientsModule, Transport } from '@nestjs/microservices';
+import { CommerceModule } from '../commerce/commerce.module.js';
 import { DELHIVERY_SERVICE, SHIPPING_SERVICE } from './shipping.constants.js';
 import { ShippingController } from './shipping.controller.js';
 
@@ -17,6 +18,7 @@ const client = (name: symbol, prefix: string, port: number) => ({
 
 @Module({
   imports: [
+    CommerceModule,
     ClientsModule.registerAsync([
       client(SHIPPING_SERVICE, 'SHIPPING_SERVICE', 4003),
       client(DELHIVERY_SERVICE, 'DELHIVERY_SERVICE', 4006),

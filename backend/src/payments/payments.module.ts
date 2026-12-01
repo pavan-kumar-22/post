@@ -1,10 +1,12 @@
 import { Module } from '@nestjs/common';
 import { ClientsModule, Transport } from '@nestjs/microservices';
+import { CommerceModule } from '../commerce/commerce.module.js';
 import { PAYMENT_SERVICE } from './payments.constants.js';
 import { PaymentsController } from './payments.controller.js';
 
 @Module({
   imports: [
+    CommerceModule,
     ClientsModule.registerAsync([
       {
         name: PAYMENT_SERVICE,

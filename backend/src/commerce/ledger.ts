@@ -6,9 +6,12 @@ export interface LedgerLine {
     | 'GATEWAY_RECEIVABLE'
     | 'CUSTOMER_LIABILITY'
     | 'SHOP_PAYABLE'
+    | 'DEALER_PAYABLE'
     | 'COMMISSION_INCOME'
     | 'DELIVERY_INCOME'
-    | 'REFUND_PAYABLE';
+    | 'REFUND_PAYABLE'
+    | 'SETTLEMENT_CLEARING'
+    | 'BANK';
   debit?: number;
   credit?: number;
   partyId?: string;

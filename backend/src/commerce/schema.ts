@@ -1,6 +1,6 @@
 /**
  * Tables of the business modules. "~" stands for the schema name. Safe to run
- * on every start; changing an existing table needs a migration.
+ * on every start.
  * Money is always in paise.
  */
 export const SCHEMA_SQL = `
@@ -14,9 +14,14 @@ CREATE TABLE IF NOT EXISTS ~.users (
 );
 CREATE TABLE IF NOT EXISTS ~.user_roles (
   user_id uuid NOT NULL REFERENCES ~.users ON DELETE CASCADE,
-  role text NOT NULL CHECK (role IN ('ADMIN', 'SHOP_OWNER', 'FIELD_STAFF')),
+  role text NOT NULL,
   PRIMARY KEY (user_id, role)
 );
+ALTER TABLE ~.user_roles DROP CONSTRAINT IF EXISTS user_roles_role_check;
+ALTER TABLE ~.user_roles
+  ADD CONSTRAINT user_roles_role_check
+  CHECK (role IN ('ADMIN', 'SHOP_OWNER', 'FIELD_STAFF', 'DEALER', 'RIDER'));
+
 CREATE TABLE IF NOT EXISTS ~.otp_logins (
   session_id text PRIMARY KEY,
   phone text NOT NULL,
@@ -26,6 +31,22 @@ CREATE TABLE IF NOT EXISTS ~.sessions (
   token_hash text PRIMARY KEY,
   user_id uuid NOT NULL REFERENCES ~.users ON DELETE CASCADE,
   expires_at timestamptz NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ~.app_settings (
+  key text PRIMARY KEY,
+  value jsonb NOT NULL,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS ~.audit_logs (
+  id bigserial PRIMARY KEY,
+  actor_id uuid,
+  entity text NOT NULL,
+  entity_id text NOT NULL,
+  action text NOT NULL,
+  data jsonb NOT NULL DEFAULT '{}',
+  at timestamptz NOT NULL DEFAULT now()
 );
 
 CREATE TABLE IF NOT EXISTS ~.categories (
@@ -60,6 +81,10 @@ CREATE TABLE IF NOT EXISTS ~.products (
   low_stock_at int NOT NULL DEFAULT 5,
   active boolean NOT NULL DEFAULT true
 );
+ALTER TABLE ~.products ADD COLUMN IF NOT EXISTS hsn_code text NOT NULL DEFAULT '';
+ALTER TABLE ~.products ADD COLUMN IF NOT EXISTS gst_bps int NOT NULL DEFAULT 0;
+ALTER TABLE ~.products ADD COLUMN IF NOT EXISTS barcode text NOT NULL DEFAULT '';
+
 CREATE TABLE IF NOT EXISTS ~.stock (
   product_id uuid PRIMARY KEY REFERENCES ~.products ON DELETE CASCADE,
   on_hand int NOT NULL CHECK (on_hand >= 0),
@@ -87,6 +112,8 @@ CREATE TABLE IF NOT EXISTS ~.orders (
   reserved_until timestamptz NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE ~.orders ADD COLUMN IF NOT EXISTS tax_paise bigint NOT NULL DEFAULT 0;
+
 CREATE TABLE IF NOT EXISTS ~.shop_orders (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   order_id uuid NOT NULL REFERENCES ~.orders ON DELETE CASCADE,
@@ -99,6 +126,10 @@ CREATE TABLE IF NOT EXISTS ~.shop_orders (
   tracking_url text,
   commission_paise bigint
 );
+ALTER TABLE ~.shop_orders ADD COLUMN IF NOT EXISTS tax_paise bigint NOT NULL DEFAULT 0;
+ALTER TABLE ~.shop_orders ADD COLUMN IF NOT EXISTS accept_by timestamptz;
+ALTER TABLE ~.shop_orders ADD COLUMN IF NOT EXISTS settlement_id uuid;
+
 CREATE TABLE IF NOT EXISTS ~.order_items (
   id bigserial PRIMARY KEY,
   shop_order_id uuid NOT NULL REFERENCES ~.shop_orders ON DELETE CASCADE,
@@ -106,6 +137,62 @@ CREATE TABLE IF NOT EXISTS ~.order_items (
   name text NOT NULL,
   qty int NOT NULL CHECK (qty > 0),
   unit_price_paise bigint NOT NULL
+);
+ALTER TABLE ~.order_items ADD COLUMN IF NOT EXISTS tax_paise bigint NOT NULL DEFAULT 0;
+ALTER TABLE ~.order_items ADD COLUMN IF NOT EXISTS hsn_code text NOT NULL DEFAULT '';
+
+CREATE TABLE IF NOT EXISTS ~.returns (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  shop_order_id uuid NOT NULL REFERENCES ~.shop_orders ON DELETE CASCADE,
+  customer_id uuid NOT NULL REFERENCES ~.users,
+  reason text NOT NULL,
+  status text NOT NULL DEFAULT 'REQUESTED' CHECK (status IN ('REQUESTED', 'APPROVED', 'REJECTED', 'REFUNDED')),
+  refund_paise bigint NOT NULL CHECK (refund_paise > 0),
+  commission_reversed_paise bigint NOT NULL DEFAULT 0,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  resolved_at timestamptz
+);
+
+CREATE TABLE IF NOT EXISTS ~.pos_bills (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  shop_id uuid NOT NULL REFERENCES ~.shops,
+  client_uuid text NOT NULL UNIQUE,
+  bill_no text NOT NULL,
+  customer_name text NOT NULL DEFAULT 'Walk-in',
+  customer_phone text NOT NULL DEFAULT '',
+  subtotal_paise bigint NOT NULL,
+  tax_paise bigint NOT NULL DEFAULT 0,
+  total_paise bigint NOT NULL,
+  payment_mode text NOT NULL CHECK (payment_mode IN ('CASH', 'UPI', 'CARD')),
+  has_stock_conflict boolean NOT NULL DEFAULT false,
+  conflict_items jsonb NOT NULL DEFAULT '[]',
+  billed_at timestamptz NOT NULL,
+  synced_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS ~.pos_bill_items (
+  id bigserial PRIMARY KEY,
+  bill_id uuid NOT NULL REFERENCES ~.pos_bills ON DELETE CASCADE,
+  product_id uuid NOT NULL REFERENCES ~.products,
+  name text NOT NULL,
+  qty int NOT NULL CHECK (qty > 0),
+  unit_price_paise bigint NOT NULL,
+  gst_bps int NOT NULL DEFAULT 0,
+  tax_paise bigint NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS ~.dealers (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id uuid NOT NULL UNIQUE REFERENCES ~.users,
+  business_name text NOT NULL,
+  phone text NOT NULL,
+  city text NOT NULL,
+  pincode text NOT NULL,
+  lat double precision NOT NULL,
+  lng double precision NOT NULL,
+  categories jsonb NOT NULL DEFAULT '[]',
+  commission_bps int NOT NULL DEFAULT 1000 CHECK (commission_bps BETWEEN 0 AND 10000),
+  active boolean NOT NULL DEFAULT true,
+  created_at timestamptz NOT NULL DEFAULT now()
 );
 
 CREATE TABLE IF NOT EXISTS ~.enquiries (
@@ -122,6 +209,28 @@ CREATE TABLE IF NOT EXISTS ~.enquiries (
   total_paise bigint,
   created_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE ~.enquiries ADD COLUMN IF NOT EXISTS estimate jsonb;
+ALTER TABLE ~.enquiries ADD COLUMN IF NOT EXISTS fulfilment_type text NOT NULL DEFAULT 'DIRECT';
+ALTER TABLE ~.enquiries ADD COLUMN IF NOT EXISTS dealer_id uuid REFERENCES ~.dealers;
+ALTER TABLE ~.enquiries ADD COLUMN IF NOT EXISTS quote_version int NOT NULL DEFAULT 0;
+ALTER TABLE ~.enquiries ADD COLUMN IF NOT EXISTS contract jsonb;
+ALTER TABLE ~.enquiries ADD COLUMN IF NOT EXISTS signed_at timestamptz;
+
+CREATE TABLE IF NOT EXISTS ~.leads (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  enquiry_id uuid NOT NULL REFERENCES ~.enquiries ON DELETE CASCADE,
+  dealer_id uuid NOT NULL REFERENCES ~.dealers,
+  status text NOT NULL DEFAULT 'SENT' CHECK (status IN ('SENT', 'ACCEPTED', 'REJECTED', 'EXPIRED')),
+  sent_at timestamptz NOT NULL DEFAULT now(),
+  expires_at timestamptz NOT NULL,
+  responded_at timestamptz,
+  locked_until timestamptz,
+  eta_days int,
+  note text NOT NULL DEFAULT ''
+);
+CREATE UNIQUE INDEX IF NOT EXISTS leads_one_accepted_idx
+  ON ~.leads (enquiry_id) WHERE status = 'ACCEPTED';
+
 CREATE TABLE IF NOT EXISTS ~.enquiry_updates (
   id bigserial PRIMARY KEY,
   enquiry_id uuid NOT NULL REFERENCES ~.enquiries ON DELETE CASCADE,
@@ -131,16 +240,61 @@ CREATE TABLE IF NOT EXISTS ~.enquiry_updates (
   by_user uuid NOT NULL,
   at timestamptz NOT NULL DEFAULT now()
 );
+
+CREATE TABLE IF NOT EXISTS ~.service_quotations (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  enquiry_id uuid NOT NULL REFERENCES ~.enquiries ON DELETE CASCADE,
+  version int NOT NULL,
+  created_by uuid NOT NULL,
+  dealer_id uuid REFERENCES ~.dealers,
+  quote jsonb NOT NULL,
+  subtotal_paise bigint NOT NULL,
+  gst_paise bigint NOT NULL,
+  total_paise bigint NOT NULL,
+  commission_bps int NOT NULL DEFAULT 0,
+  status text NOT NULL DEFAULT 'DRAFT' CHECK (status IN ('DRAFT', 'SENT', 'APPROVED', 'REJECTED', 'SUPERSEDED')),
+  valid_until timestamptz,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS ~.service_milestones (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  enquiry_id uuid NOT NULL REFERENCES ~.enquiries ON DELETE CASCADE,
+  seq int NOT NULL,
+  title text NOT NULL,
+  percent int NOT NULL CHECK (percent BETWEEN 1 AND 100),
+  amount_paise bigint NOT NULL,
+  status text NOT NULL DEFAULT 'LOCKED' CHECK (status IN ('LOCKED', 'DUE', 'PAID')),
+  proof_urls jsonb NOT NULL DEFAULT '[]',
+  paid_at timestamptz
+);
+
+CREATE TABLE IF NOT EXISTS ~.service_change_orders (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  enquiry_id uuid NOT NULL REFERENCES ~.enquiries ON DELETE CASCADE,
+  description text NOT NULL,
+  amount_delta_paise bigint NOT NULL,
+  status text NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'APPROVED', 'REJECTED')),
+  created_by uuid NOT NULL,
+  approved_at timestamptz,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
 CREATE TABLE IF NOT EXISTS ~.service_payments (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   enquiry_id uuid NOT NULL REFERENCES ~.enquiries ON DELETE CASCADE,
-  purpose text NOT NULL CHECK (purpose IN ('ADVANCE', 'FINAL')),
+  purpose text NOT NULL,
   amount_paise bigint NOT NULL CHECK (amount_paise > 0),
   payment_ref text NOT NULL,
   payment_session_id text NOT NULL,
   status text NOT NULL DEFAULT 'PENDING',
   created_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE ~.service_payments DROP CONSTRAINT IF EXISTS service_payments_purpose_check;
+ALTER TABLE ~.service_payments
+  ADD CONSTRAINT service_payments_purpose_check
+  CHECK (purpose IN ('ADVANCE', 'MILESTONE', 'FINAL'));
+ALTER TABLE ~.service_payments ADD COLUMN IF NOT EXISTS milestone_id uuid;
 
 CREATE TABLE IF NOT EXISTS ~.service_items (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -156,13 +310,9 @@ CREATE TABLE IF NOT EXISTS ~.service_items (
   min_units numeric(10,2) NOT NULL DEFAULT 0,
   active boolean NOT NULL DEFAULT true
 );
--- Rules that turn feet into a shopping list.
 ALTER TABLE ~.service_items
   ADD COLUMN IF NOT EXISTS materials jsonb NOT NULL DEFAULT '[]';
--- The sizes the customer typed before the site visit.
-ALTER TABLE ~.enquiries
-  ADD COLUMN IF NOT EXISTS estimate jsonb;
--- What a job really cost, entered as the money is spent.
+
 CREATE TABLE IF NOT EXISTS ~.enquiry_expenses (
   id bigserial PRIMARY KEY,
   enquiry_id uuid NOT NULL REFERENCES ~.enquiries ON DELETE CASCADE,
@@ -171,6 +321,35 @@ CREATE TABLE IF NOT EXISTS ~.enquiry_expenses (
   note text NOT NULL,
   by_user uuid NOT NULL,
   at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS ~.commission_records (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  source_type text NOT NULL CHECK (source_type IN ('SHOP_ORDER', 'DEALER_LEAD', 'DIRECT_SERVICE')),
+  source_id uuid NOT NULL,
+  party_type text NOT NULL CHECK (party_type IN ('SHOP', 'DEALER', 'PLATFORM')),
+  party_id uuid,
+  base_paise bigint NOT NULL,
+  rate_bps int NOT NULL,
+  commission_paise bigint NOT NULL,
+  status text NOT NULL DEFAULT 'ACCRUED' CHECK (status IN ('ACCRUED', 'SETTLED', 'REVERSED')),
+  settlement_id uuid,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS ~.settlements (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  party_type text NOT NULL CHECK (party_type IN ('SHOP', 'DEALER')),
+  party_id uuid NOT NULL,
+  party_name text NOT NULL,
+  gross_paise bigint NOT NULL,
+  commission_paise bigint NOT NULL,
+  refunds_paise bigint NOT NULL DEFAULT 0,
+  net_payable_paise bigint NOT NULL,
+  status text NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'PAID')),
+  payout_ref text NOT NULL DEFAULT '',
+  created_at timestamptz NOT NULL DEFAULT now(),
+  paid_at timestamptz
 );
 
 CREATE TABLE IF NOT EXISTS ~.ledger_entries (

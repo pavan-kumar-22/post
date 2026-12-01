@@ -23,6 +23,7 @@ const hasCode = (error: unknown, code: string) =>
 const PRODUCT_COLUMNS = `p.id, p.shop_id AS "shopId", s.name AS "shopName",
   p.category_id AS "categoryId", p.name, p.description,
   p.price_paise AS "pricePaise", p.weight_grams AS "weightGrams",
+  p.hsn_code AS "hsnCode", p.gst_bps AS "gstBps", p.barcode,
   p.image_url AS "imageUrl", p.active,
   st.on_hand - st.reserved AS available`;
 
@@ -63,8 +64,19 @@ export class CatalogueService {
   /** Active shops, as customers see them. */
   shops() {
     return this.db.query(
-      `SELECT id, name, city, pincode, lat, lng FROM ~.shops
+      `SELECT id, name, city, pincode, lat, lng, own_delivery AS "ownDelivery"
+         FROM ~.shops
         WHERE active ORDER BY name`,
+    );
+  }
+
+  /** Full shop list for Admin Monitor. */
+  allShops() {
+    return this.db.query(
+      `SELECT id, name, phone, street, city, state, pincode, lat, lng,
+              commission_bps AS "commissionBps",
+              own_delivery AS "ownDelivery", active
+         FROM ~.shops ORDER BY name`,
     );
   }
 
@@ -130,7 +142,7 @@ export class CatalogueService {
       `SELECT ${PRODUCT_COLUMNS} FROM ${PRODUCT_TABLES}
         WHERE p.active AND s.active
           AND ($1::uuid IS NULL OR p.shop_id = $1)
-          AND ($2::text IS NULL OR strpos(lower(p.name), lower($2)) > 0)
+          AND ($2::text IS NULL OR strpos(lower(p.name), lower($2)) > 0 OR p.barcode = $2)
         ORDER BY p.name LIMIT 100`,
       [shopId ?? null, q || null],
     );
@@ -151,8 +163,8 @@ export class CatalogueService {
       return await this.db.transaction(async (query) => {
         const [row] = await query<{ id: string }>(
           `INSERT INTO ~.products (shop_id, category_id, name, description,
-             price_paise, weight_grams, image_url)
-           VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
+             price_paise, weight_grams, image_url, hsn_code, gst_bps, barcode)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
           [
             shopId,
             product.categoryId,
@@ -161,6 +173,9 @@ export class CatalogueService {
             product.pricePaise,
             product.weightGrams,
             product.imageUrl ?? null,
+            product.hsnCode,
+            product.gstBps,
+            product.barcode,
           ],
         );
         await query(
@@ -185,13 +200,19 @@ export class CatalogueService {
   async changeProduct(ownerId: string, id: string, change: ProductChange) {
     const [row] = await this.db.query(
       `UPDATE ~.products SET price_paise = COALESCE($3, price_paise),
-              active = COALESCE($4, active)
+              active = COALESCE($4, active),
+              hsn_code = COALESCE($5, hsn_code),
+              gst_bps = COALESCE($6, gst_bps),
+              barcode = COALESCE($7, barcode)
         WHERE id = $1 AND shop_id = $2 RETURNING id`,
       [
         id,
         await this.shopOf(ownerId),
         change.pricePaise ?? null,
         change.active ?? null,
+        change.hsnCode ?? null,
+        change.gstBps ?? null,
+        change.barcode ?? null,
       ],
     );
     if (!row) throw new NotFoundException('Product not found');

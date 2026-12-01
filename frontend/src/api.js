@@ -1,7 +1,16 @@
-export async function api(path, options) {
+export async function api(path, options = {}) {
+  const token = localStorage.getItem('sessionToken')
+  const baseHeaders =
+    options.body instanceof FormData
+      ? {}
+      : { 'content-type': 'application/json' }
   const response = await fetch(`/api${path}`, {
-    headers: { 'content-type': 'application/json' },
     ...options,
+    headers: {
+      ...baseHeaders,
+      ...(token && { authorization: `Bearer ${token}` }),
+      ...options.headers,
+    },
   })
   const data = await response.json().catch(() => null)
   if (!response.ok) {

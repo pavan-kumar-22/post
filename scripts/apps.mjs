@@ -46,4 +46,5 @@ export const apps = [
   service('whatsapp', 'whatsapp-service', 'WHATSAPP_SERVICE_PORT', 4008),
   service('sms', 'sms-service', 'SMS_SERVICE_PORT', 4009),
   service('email', 'email-service', 'EMAIL_SERVICE_PORT', 4010),
+  service('pdf', 'pdf-service', 'PDF_SERVICE_PORT', 4011),
 ];

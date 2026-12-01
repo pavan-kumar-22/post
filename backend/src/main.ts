@@ -10,6 +10,25 @@ async function bootstrap() {
     // Webhook signatures are computed over the exact bytes received.
     rawBody: true,
   });
+  const allowed = process.env.CORS_ORIGINS
+    ?.split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean);
+  app.enableCors({
+    origin: (origin, callback) => {
+      if (!origin) return callback(null, true);
+      if (allowed?.length) {
+        return callback(null, allowed.includes(origin));
+      }
+      const local =
+        /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin) ||
+        origin === 'capacitor://localhost' ||
+        origin === 'ionic://localhost';
+      return callback(null, local);
+    },
+    credentials: true,
+    allowedHeaders: ['content-type', 'authorization', 'x-admin-key', 'idempotency-key'],
+  });
   // WhatsApp webhooks can be up to 3 MB.
   app.useBodyParser('json', { limit: '3mb' });
   app.useGlobalPipes(new StandardSchemaValidationPipe());

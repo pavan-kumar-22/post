@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { Injectable } from '@nestjs/common';
 import { RpcException } from '@nestjs/microservices';
 import type { TemplateMessage, VerifyOtp } from './sms.schemas.js';
@@ -8,6 +10,7 @@ export const TEST_OTP = '123456';
 const RESEND_AFTER_MS = 30_000;
 const OTP_LIFETIME_MS = 10 * 60_000;
 const MAX_ATTEMPTS = 5;
+const STATE_FILE = join(import.meta.dirname, '../../.sms-sessions.json');
 
 interface Session {
   expiresAt: number;
@@ -16,11 +19,42 @@ interface Session {
 
 @Injectable()
 export class SmsService {
-  // Kept in memory: pending codes are forgotten on restart.
   private readonly sessions = new Map<string, Session>();
   private readonly lastSent = new Map<string, number>();
 
-  constructor(private readonly provider: TwoFactorClient) {}
+  constructor(private readonly provider: TwoFactorClient) {
+    this.loadState();
+  }
+
+  private loadState() {
+    if (process.env.VITEST || !existsSync(STATE_FILE)) return;
+    try {
+      const raw = JSON.parse(readFileSync(STATE_FILE, 'utf8')) as {
+        sessions?: [string, Session][];
+        lastSent?: [string, number][];
+      };
+      for (const [id, s] of raw.sessions ?? []) this.sessions.set(id, s);
+      for (const [phone, ts] of raw.lastSent ?? []) this.lastSent.set(phone, ts);
+      this.forgetOld();
+    } catch {
+      // Ignore corrupt cache file and start clean.
+    }
+  }
+
+  private saveState() {
+    if (process.env.VITEST) return;
+    try {
+      writeFileSync(
+        STATE_FILE,
+        JSON.stringify({
+          sessions: [...this.sessions.entries()],
+          lastSent: [...this.lastSent.entries()],
+        }),
+      );
+    } catch {
+      // Best-effort persistence across restarts.
+    }
+  }
 
   /** 2Factor is contacted only when this is set to exactly "live". */
   getMode(): 'test' | 'live' {
@@ -56,6 +90,7 @@ export class SmsService {
       expiresAt: Date.now() + OTP_LIFETIME_MS,
       attempts: 0,
     });
+    this.saveState();
     return {
       sessionId,
       ...(this.getMode() === 'test' && { testOtp: TEST_OTP }),
@@ -72,6 +107,7 @@ export class SmsService {
       });
     }
     session.attempts++;
+    this.saveState();
 
     if (this.getMode() === 'test') {
       if (otp !== TEST_OTP) {
@@ -88,6 +124,7 @@ export class SmsService {
     }
     // A code works once.
     this.sessions.delete(sessionId);
+    this.saveState();
     return { verified: true };
   }
 

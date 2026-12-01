@@ -22,6 +22,20 @@ export function call(path, body, method = body ? 'POST' : 'GET') {
   })
 }
 
+export async function openPdf(path) {
+  const token = getToken()
+  const res = await fetch(`/api${path}`, {
+    headers: token ? { authorization: `Bearer ${token}` } : {},
+  })
+  if (!res.ok) {
+    const data = await res.json().catch(() => null)
+    throw new Error(data?.message || `PDF failed (${res.status})`)
+  }
+  const blob = await res.blob()
+  const url = URL.createObjectURL(blob)
+  window.open(url, '_blank', 'noopener,noreferrer')
+}
+
 /** Loads `path`; `reload` fetches it again. */
 export function useData(path) {
   const [state, setState] = useState({})
@@ -45,7 +59,7 @@ export const rupees = (paise) =>
   new Intl.NumberFormat('en-IN', {
     style: 'currency',
     currency: 'INR',
-  }).format(paise / 100)
+  }).format((paise ?? 0) / 100)
 
 export const toPaise = (value) => Math.round(Number(value) * 100)
 
@@ -68,6 +82,7 @@ export const UNITS = {
 
 export const STATUS = {
   NEW: 'Request received',
+  LEAD_SENT: 'Sent to dealers',
   ASSIGNED: 'Visit planned',
   MEASURED: 'Site measured',
   QUOTE_DRAFT: 'Preparing quote',

@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   Logger,
   NotFoundException,
@@ -7,6 +8,7 @@ import {
 import type { OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import type { User } from './auth.js';
 import { CheckoutService } from './checkout.service.js';
+import { ConfigService } from './config.service.js';
 import { DatabaseService } from './database.service.js';
 import type { Query } from './database.service.js';
 import { postLedger } from './ledger.js';
@@ -45,6 +47,7 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
     private readonly db: DatabaseService,
     private readonly checkout: CheckoutService,
     private readonly providers: ProvidersService,
+    private readonly config: ConfigService,
   ) {}
 
   onModuleInit() {
@@ -65,7 +68,6 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
   async create(user: User, { items, address, delivery }: NewOrder) {
     await this.releaseExpired();
     const carts = await this.checkout.carts(items);
-    // Fees are worked out here: nothing the browser says about money counts.
     const priced = await Promise.all(
       carts.map(async (cart) => {
         const method = delivery[cart.shop.id];
@@ -80,29 +82,38 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
         return { cart, option };
       }),
     );
+    const taxTotal = priced.reduce((sum, { cart }) => sum + cart.taxPaise, 0);
     const total = priced.reduce(
-      (sum, { cart, option }) => sum + cart.subtotalPaise + option.feePaise,
+      (sum, { cart, option }) =>
+        sum + cart.subtotalPaise + cart.taxPaise + option.feePaise,
       0,
     );
 
     const orderId = await this.db.transaction(async (query) => {
       const [order] = await query<{ id: string }>(
         `INSERT INTO ~.orders
-           (customer_id, status, total_paise, address, reserved_until)
-         VALUES ($1, 'PENDING_PAYMENT', $2, $3,
-                 now() + make_interval(mins => $4))
+           (customer_id, status, total_paise, tax_paise, address, reserved_until)
+         VALUES ($1, 'PENDING_PAYMENT', $2, $3, $4,
+                 now() + make_interval(mins => $5))
          RETURNING id`,
-        [user.id, total, JSON.stringify(address), RESERVATION_MINUTES],
+        [
+          user.id,
+          total,
+          taxTotal,
+          JSON.stringify(address),
+          RESERVATION_MINUTES,
+        ],
       );
       for (const { cart, option } of priced) {
         const [shopOrder] = await query<{ id: string }>(
           `INSERT INTO ~.shop_orders (order_id, shop_id, status,
-             subtotal_paise, delivery_method, delivery_paise)
-           VALUES ($1, $2, 'AWAITING_PAYMENT', $3, $4, $5) RETURNING id`,
+             subtotal_paise, tax_paise, delivery_method, delivery_paise)
+           VALUES ($1, $2, 'AWAITING_PAYMENT', $3, $4, $5, $6) RETURNING id`,
           [
             order.id,
             cart.shop.id,
             cart.subtotalPaise,
+            cart.taxPaise,
             option.method,
             option.feePaise,
           ],
@@ -110,9 +121,17 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
         for (const line of cart.lines) {
           await query(
             `INSERT INTO ~.order_items
-               (shop_order_id, product_id, name, qty, unit_price_paise)
-             VALUES ($1, $2, $3, $4, $5)`,
-            [shopOrder.id, line.productId, line.name, line.qty, line.unitPaise],
+               (shop_order_id, product_id, name, qty, unit_price_paise, tax_paise, hsn_code)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+            [
+              shopOrder.id,
+              line.productId,
+              line.name,
+              line.qty,
+              line.unitPaise,
+              line.taxPaise,
+              line.hsnCode,
+            ],
           );
         }
       }
@@ -146,6 +165,7 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
       return {
         orderId,
         totalPaise: total,
+        taxPaise: taxTotal,
         paymentSessionId: payment.paymentSessionId,
         mode: payment.mode,
       };
@@ -157,11 +177,38 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
 
   async list(customerId: string) {
     return this.db.query(
-      `SELECT id, status, total_paise AS "totalPaise",
+      `SELECT id, status, total_paise AS "totalPaise", tax_paise AS "taxPaise",
               created_at AS "createdAt"
          FROM ~.orders WHERE customer_id = $1
         ORDER BY created_at DESC LIMIT 50`,
       [customerId],
+    );
+  }
+
+  /** Admin view of all orders across shops. */
+  allOrders() {
+    return this.db.query(
+      `SELECT o.id, o.status, o.total_paise AS "totalPaise",
+              o.tax_paise AS "taxPaise", o.refund_due_paise AS "refundDuePaise",
+              o.address->>'name' AS "customerName",
+              o.address->>'phone' AS "customerPhone",
+              o.address->>'city' AS city,
+              o.created_at AS "createdAt",
+              COALESCE(
+                json_agg(json_build_object(
+                  'id', so.id, 'shopName', s.name, 'status', so.status,
+                  'deliveryMethod', so.delivery_method,
+                  'subtotalPaise', so.subtotal_paise,
+                  'commissionPaise', so.commission_paise
+                )) FILTER (WHERE so.id IS NOT NULL),
+                '[]'
+              ) AS shops
+         FROM ~.orders o
+         LEFT JOIN ~.shop_orders so ON so.order_id = o.id
+         LEFT JOIN ~.shops s ON s.id = so.shop_id
+        GROUP BY o.id
+        ORDER BY o.created_at DESC
+        LIMIT 100`,
     );
   }
 
@@ -176,7 +223,7 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
       this.logger.warn(`Payment check failed: ${String(error)}`),
     );
     const [order] = await this.db.query(
-      `SELECT id, status, total_paise AS "totalPaise",
+      `SELECT id, status, total_paise AS "totalPaise", tax_paise AS "taxPaise",
               refund_due_paise AS "refundDuePaise", address,
               payment_session_id AS "paymentSessionId",
               reserved_until AS "reservedUntil", created_at AS "createdAt"
@@ -186,22 +233,38 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
     const shops = await this.db.query(
       `SELECT so.id, s.name AS "shopName", so.status,
               so.subtotal_paise AS "subtotalPaise",
+              so.tax_paise AS "taxPaise",
               so.delivery_method AS "deliveryMethod",
               so.delivery_paise AS "deliveryPaise",
               so.delivery_ref AS "deliveryRef",
               so.tracking_url AS "trackingUrl",
-              json_agg(json_build_object('name', i.name, 'qty', i.qty,
-                'unitPricePaise', i.unit_price_paise)) AS items
+              so.accept_by AS "acceptBy",
+              json_agg(json_build_object(
+                'name', i.name, 'qty', i.qty,
+                'unitPricePaise', i.unit_price_paise,
+                'taxPaise', i.tax_paise,
+                'hsnCode', i.hsn_code
+              )) AS items
          FROM ~.shop_orders so
          JOIN ~.shops s ON s.id = so.shop_id
          JOIN ~.order_items i ON i.shop_order_id = so.id
         WHERE so.order_id = $1 GROUP BY so.id, s.name`,
       [orderId],
     );
-    // Needed to reopen the payment page for an unpaid order.
     const paymentMode =
       process.env.CASHFREE_ENV === 'production' ? 'production' : 'sandbox';
     return { ...order, paymentMode, shops };
+  }
+
+  /** Called immediately by payment webhooks. */
+  async confirmByPaymentRef(paymentRef: string) {
+    const [order] = await this.db.query<{ id: string }>(
+      'SELECT id FROM ~.orders WHERE payment_ref = $1',
+      [paymentRef],
+    );
+    if (order) {
+      await this.confirmPayment(order.id);
+    }
   }
 
   /**
@@ -226,6 +289,7 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
     ) {
       return;
     }
+    const cfg = await this.config.get();
     await this.db.transaction(async (query) => {
       const [current] = await query<OrderRow>(
         'SELECT * FROM ~.orders WHERE id = $1 FOR UPDATE',
@@ -235,7 +299,6 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
       if (!held && current.status !== 'EXPIRED') return;
 
       const items = await itemsOf(query, orderId);
-      // A late payment may find the released stock already sold.
       let inStock = true;
       if (!held) {
         for (const item of items) {
@@ -279,9 +342,125 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
         orderId,
       ]);
       await query(
-        `UPDATE ~.shop_orders SET status = 'NEW' WHERE order_id = $1`,
-        [orderId],
+        `UPDATE ~.shop_orders
+            SET status = 'NEW',
+                accept_by = now() + make_interval(mins => $2)
+          WHERE order_id = $1`,
+        [orderId, cfg.shopAcceptMinutes],
       );
+    });
+  }
+
+  async requestReturn(customerId: string, shopOrderId: string, reason: string) {
+    const [so] = await this.db.query<{
+      id: string;
+      status: string;
+      subtotal_paise: number;
+      tax_paise: number;
+    }>(
+      `SELECT so.id, so.status, so.subtotal_paise, so.tax_paise
+         FROM ~.shop_orders so
+         JOIN ~.orders o ON o.id = so.order_id
+        WHERE so.id = $1 AND o.customer_id = $2`,
+      [shopOrderId, customerId],
+    );
+    if (!so) throw new NotFoundException('Shop order not found');
+    if (so.status !== 'DELIVERED') {
+      throw new ConflictException('Returns can be requested after delivery');
+    }
+    const [existing] = await this.db.query(
+      'SELECT id FROM ~.returns WHERE shop_order_id = $1',
+      [shopOrderId],
+    );
+    if (existing) {
+      throw new ConflictException('A return request already exists');
+    }
+    const refundPaise = so.subtotal_paise + so.tax_paise;
+    const [created] = await this.db.query(
+      `INSERT INTO ~.returns (shop_order_id, customer_id, reason, refund_paise)
+       VALUES ($1, $2, $3, $4) RETURNING id, status, refund_paise AS "refundPaise"`,
+      [shopOrderId, customerId, reason, refundPaise],
+    );
+    return created;
+  }
+
+  listReturns() {
+    return this.db.query(
+      `SELECT r.id, r.shop_order_id AS "shopOrderId", r.reason, r.status,
+              r.refund_paise AS "refundPaise",
+              r.commission_reversed_paise AS "commissionReversedPaise",
+              r.created_at AS "createdAt", s.name AS "shopName"
+         FROM ~.returns r
+         JOIN ~.shop_orders so ON so.id = r.shop_order_id
+         JOIN ~.shops s ON s.id = so.shop_id
+        ORDER BY r.created_at DESC
+        LIMIT 100`,
+    );
+  }
+
+  async resolveReturn(actorId: string, returnId: string, approve: boolean) {
+    return this.db.transaction(async (query) => {
+      const [ret] = await query<{
+        id: string;
+        shop_order_id: string;
+        status: string;
+        refund_paise: number;
+      }>('SELECT * FROM ~.returns WHERE id = $1 FOR UPDATE', [returnId]);
+      if (!ret) throw new NotFoundException('Return request not found');
+      if (ret.status !== 'REQUESTED') {
+        throw new ConflictException('Return is already resolved');
+      }
+      if (!approve) {
+        await query(
+          `UPDATE ~.returns SET status = 'REJECTED', resolved_at = now() WHERE id = $1`,
+          [returnId],
+        );
+        return { id: returnId, status: 'REJECTED' };
+      }
+
+      const [so] = await query<{
+        id: string;
+        order_id: string;
+        shop_id: string;
+        commission_paise: number;
+      }>(
+        'SELECT id, order_id, shop_id, COALESCE(commission_paise, 0) AS commission_paise FROM ~.shop_orders WHERE id = $1',
+        [ret.shop_order_id],
+      );
+      const revCommission = Number(so.commission_paise);
+      const shopDebit = Math.max(0, ret.refund_paise - revCommission);
+
+      await query(
+        `UPDATE ~.returns
+            SET status = 'APPROVED',
+                commission_reversed_paise = $2,
+                resolved_at = now()
+          WHERE id = $1`,
+        [returnId, revCommission],
+      );
+      await query(
+        `UPDATE ~.shop_orders SET status = 'RETURNED' WHERE id = $1`,
+        [so.id],
+      );
+      await query(
+        `UPDATE ~.orders SET refund_due_paise = refund_due_paise + $2 WHERE id = $1`,
+        [so.order_id, ret.refund_paise],
+      );
+      await query(
+        `UPDATE ~.commission_records SET status = 'REVERSED'
+          WHERE source_type = 'SHOP_ORDER' AND source_id = $1`,
+        [so.id],
+      );
+      await postLedger(query, `return:${returnId}`, [
+        { account: 'SHOP_PAYABLE', partyId: so.shop_id, debit: shopDebit },
+        { account: 'COMMISSION_INCOME', debit: revCommission },
+        { account: 'REFUND_PAYABLE', credit: shopDebit + revCommission },
+      ]);
+      await this.config.audit(query, actorId, 'returns', returnId, 'APPROVE_RETURN', {
+        refundPaise: ret.refund_paise,
+        revCommission,
+      });
+      return { id: returnId, status: 'APPROVED', refundPaise: ret.refund_paise };
     });
   }
 
@@ -292,7 +471,6 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
         WHERE status = 'PENDING_PAYMENT' AND reserved_until < now() LIMIT 20`,
     );
     for (const { id } of due) {
-      // Do not expire an order that was paid at the last moment.
       await this.confirmPayment(id).catch(() => undefined);
       await this.release(id, 'EXPIRED');
     }
