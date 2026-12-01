@@ -117,7 +117,7 @@ function Job({ id }) {
       {is('QUOTE_DRAFT') && (
         <Action run={post('send-quote')}>Send quote to customer</Action>
       )}
-      {job.data.totalPaise > 0 && (
+      {job.data.totalPaise > 0 && job.data.payments.length === 0 && (
         <Action
           run={async () => {
             await call(`/admin/enquiries/${id}/milestones`, {
@@ -139,14 +139,31 @@ function Job({ id }) {
         <div className="stop">
           <strong>Milestones</strong>
           {job.data.milestones.map((m) => (
-            <p className="price" key={m.id}>
-              <span>
-                {m.seq}. {m.title} ({m.percent}%)
-              </span>
-              <span>
-                {rupees(m.amountPaise)} · {m.status}
-              </span>
-            </p>
+            <div key={m.id}>
+              <p className="price">
+                <span>
+                  {m.seq}. {m.title} ({m.percent}%)
+                </span>
+                <span>
+                  {rupees(m.amountPaise)} · {m.status}
+                  {m.approvedAt && ' · work approved'}
+                </span>
+              </p>
+              {!m.approvedAt && is('IN_PROGRESS', 'WORK_DONE') && (
+                <Action
+                  run={async () => {
+                    await call(
+                      `/admin/enquiries/${id}/milestones/${m.id}/approve`,
+                      undefined,
+                      'POST',
+                    )
+                    reload()
+                  }}
+                >
+                  Approve work for stage {m.seq}
+                </Action>
+              )}
+            </div>
           ))}
         </div>
       )}

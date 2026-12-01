@@ -1,6 +1,15 @@
 import { load } from '@cashfreepayments/cashfree-js'
+import { useState } from 'react'
 import { call, rupees, STATUS, useData } from './shared.js'
-import { Action, JobList, PriceList, Problem, SignedIn } from './ui.jsx'
+import {
+  Action,
+  Field,
+  Form,
+  JobList,
+  PriceList,
+  Problem,
+  SignedIn,
+} from './ui.jsx'
 
 async function payNow(id) {
   const payment = await call(`/enquiries/${id}/pay`, undefined, 'POST')
@@ -11,6 +20,43 @@ async function payNow(id) {
     redirectTarget: '_self',
   })
   if (result?.error) throw new Error(result.error.message)
+}
+
+/** The customer signs the contract with a code sent to their phone. */
+function SignContract({ id, reload }) {
+  const [pending, setPending] = useState(null)
+
+  if (!pending) {
+    return (
+      <Action
+        run={async () =>
+          setPending(
+            await call(`/enquiries/${id}/contract/otp`, undefined, 'POST'),
+          )
+        }
+      >
+        Sign the contract
+      </Action>
+    )
+  }
+  return (
+    <Form
+      button="Confirm and sign"
+      run={async ({ otp }) => {
+        await call(`/enquiries/${id}/contract/sign`, {
+          sessionId: pending.sessionId,
+          otp,
+        })
+        reload()
+      }}
+    >
+      <p>
+        By entering the code you accept the quote and its terms.
+        {pending.testOtp && ` Test mode code: ${pending.testOtp}`}
+      </p>
+      <Field label="Code" name="otp" inputMode="numeric" />
+    </Form>
+  )
 }
 
 export function Updates({ updates }) {
@@ -55,9 +101,16 @@ function Job({ id }) {
           <Action run={decide('reject')}>Ask for changes</Action>
         </>
       )}
-      {job.status === 'APPROVED' && (
-        <Action run={() => payNow(id)}>Pay advance</Action>
-      )}
+      {job.status === 'APPROVED' &&
+        (job.signedAt ? (
+          <Action run={() => payNow(id)}>Pay advance</Action>
+        ) : (
+          <SignContract id={id} reload={reload} />
+        ))}
+      {job.milestones?.some((stage) => stage.status === 'DUE') &&
+        ['ADVANCE_PAID', 'IN_PROGRESS', 'WORK_DONE'].includes(job.status) && (
+          <Action run={() => payNow(id)}>Pay next stage</Action>
+        )}
       {job.status === 'COMPLETED' && (
         <Action run={() => payNow(id)}>Pay balance</Action>
       )}

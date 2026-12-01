@@ -1,5 +1,5 @@
-import { call, openPdf, rupees, useData } from './shared.js'
-import { Action, Problem } from './ui.jsx'
+import { call, openPdf, rupees, toPaise, useData } from './shared.js'
+import { Action, Field, Form, Problem } from './ui.jsx'
 
 export default function AdminOrdersPos() {
   const orders = useData('/admin/orders')
@@ -73,13 +73,54 @@ export default function AdminOrdersPos() {
             </button>
           </p>
           {order.shops.map((so) => (
-            <small key={so.id}>
-              • {so.shopName}: {so.status} ({so.deliveryMethod}) ·{' '}
-              {rupees(so.subtotalPaise)}
-              {so.commissionPaise !== null &&
-                ` · Comm ${rupees(so.commissionPaise)}`}
-            </small>
+            <div key={so.id}>
+              <small>
+                • {so.shopName}: {so.status} ({so.deliveryMethod}) ·{' '}
+                {rupees(so.subtotalPaise)}
+                {so.commissionPaise !== null &&
+                  ` · Comm ${rupees(so.commissionPaise)}`}
+                {so.overdue && (
+                  <strong className="error"> · NOT ACCEPTED IN TIME</strong>
+                )}
+              </small>
+              {so.overdue && (
+                <Action
+                  run={async () => {
+                    await call(
+                      `/admin/shop-orders/${so.id}/cancel`,
+                      undefined,
+                      'POST',
+                    )
+                    refreshAll()
+                  }}
+                >
+                  Cancel this order and mark refund due
+                </Action>
+              )}
+            </div>
           ))}
+          {order.refundDuePaise > 0 && (
+            <Form
+              button="Record refund sent"
+              run={async (v) => {
+                await call(`/admin/orders/${order.id}/refund`, {
+                  amountPaise: toPaise(v.amount),
+                  reference: v.reference,
+                })
+                refreshAll()
+              }}
+            >
+              <Field
+                label="Amount refunded (Rs)"
+                name="amount"
+                type="number"
+                min="0.01"
+                step="0.01"
+                defaultValue={order.refundDuePaise / 100}
+              />
+              <Field label="Bank or gateway reference" name="reference" />
+            </Form>
+          )}
         </div>
       ))}
 

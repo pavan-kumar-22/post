@@ -5,10 +5,15 @@ export function commission(amountPaise: number, rateBps: number) {
   return Math.round((amountPaise * rateBps) / 10_000);
 }
 
-/** GST added on top of an exclusive price; 1800 bps = 18%. */
-export function gstFromExclusive(amountPaise: number, gstBps: number) {
+/** The GST inside a price that includes it (MRP); 1800 bps = 18%. */
+export function gstIncluded(amountPaise: number, gstBps: number) {
   if (gstBps <= 0 || amountPaise <= 0) return 0;
-  return Math.round((amountPaise * gstBps) / 10_000);
+  return Math.round((amountPaise * gstBps) / (10_000 + gstBps));
+}
+
+/** The share of `amount` that matches `part` out of `whole`. */
+export function proportion(amountPaise: number, part: number, whole: number) {
+  return whole > 0 ? Math.round((amountPaise * part) / whole) : 0;
 }
 
 export const OWN_DELIVERY = {

@@ -78,11 +78,7 @@ export class DealersService {
     );
   }
 
-  async dispatchLeads(
-    actorId: string,
-    enquiryId: string,
-    body: DispatchLeads,
-  ) {
+  async dispatchLeads(actorId: string, enquiryId: string, body: DispatchLeads) {
     const cfg = await this.config.get();
     const minutes = body.expiresMinutes ?? cfg.leadExpiryMinutes;
 

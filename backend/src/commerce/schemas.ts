@@ -11,8 +11,7 @@ const photoUrl = z
   .min(1)
   .max(2_000_000)
   .refine(
-    (value) =>
-      value.startsWith('https://') || value.startsWith('data:image/'),
+    (value) => value.startsWith('https://') || value.startsWith('data:image/'),
     'Enter an https image URL or uploaded image',
   );
 
@@ -56,7 +55,9 @@ export const serviceCategory = z.enum([
 
 export const platformConfigUpdate = z.object({
   appName: text.optional(),
-  customerAppMode: z.enum(['BOTH', 'COMMERCE_ONLY', 'SERVICES_ONLY']).optional(),
+  customerAppMode: z
+    .enum(['BOTH', 'COMMERCE_ONLY', 'SERVICES_ONLY'])
+    .optional(),
   enabledServiceCategories: z.array(serviceCategory).min(1).optional(),
   serviceGstPercent: z.number().min(0).max(28).optional(),
   advancePercent: z.number().int().min(10).max(100).optional(),
@@ -179,12 +180,26 @@ export type ShopOrderAction = z.infer<typeof shopOrderAction>['action'];
 
 export const returnRequest = z.object({
   reason: longText.min(3),
+  /** Left out to return the whole order from that shop. */
+  items: z
+    .array(z.object({ productId: id, qty: z.number().int().min(1).max(100) }))
+    .min(1)
+    .max(30)
+    .optional(),
 });
 export type ReturnRequest = z.infer<typeof returnRequest>;
 
 export const returnDecision = z.object({
   approve: z.boolean(),
+  /** False when the returned goods cannot be sold again. */
+  restock: z.boolean().default(true),
 });
+
+export const refund = z.object({
+  amountPaise: z.number().int().min(1).max(1_000_000_000),
+  reference: text,
+});
+export type Refund = z.infer<typeof refund>;
 export type ReturnDecision = z.infer<typeof returnDecision>;
 
 export const posBillItem = z.object({

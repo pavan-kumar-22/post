@@ -43,7 +43,7 @@ function Checkout({ cart, onOrdered }) {
       ?.feePaise
   const ready = review.shops.every((shop) => chosen[shop.shopId])
   const total = review.shops.reduce(
-    (sum, shop) => sum + shop.subtotalPaise + (fee(shop) ?? 0),
+    (sum, shop) => sum + shop.subtotalPaise + shop.taxPaise + (fee(shop) ?? 0),
     0,
   )
 
@@ -52,7 +52,7 @@ function Checkout({ cart, onOrdered }) {
       {review.shops.map((shop) => (
         <fieldset className="stop" key={shop.shopId}>
           <legend>
-            {shop.shopName} · {rupees(shop.subtotalPaise)}
+            {shop.shopName} · {rupees(shop.subtotalPaise + shop.taxPaise)}
           </legend>
           {shop.delivery.map((option) => (
             <label className="choice" key={option.method}>

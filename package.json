@@ -5,7 +5,8 @@
     "dev": "node scripts/launch.mjs dev",
     "dev:one": "concurrently --names payment,notify,shipping,storage,maps,delhivery,uber,whatsapp,sms,email,pdf,backend,web,ecom,staff,owner --prefix-colors green,yellow,cyan,red,white,gray,greenBright,yellowBright,cyanBright,redBright,magentaBright,blue,magenta,greenBright,yellow,cyan \"npm run start:dev --prefix microservices/payment-service\" \"npm run start:dev --prefix microservices/notification-service\" \"npm run start:dev --prefix microservices/shipping-service\" \"npm run start:dev --prefix microservices/storage-service\" \"npm run start:dev --prefix microservices/maps-service\" \"npm run start:dev --prefix microservices/delhivery-service\" \"npm run start:dev --prefix microservices/uber-service\" \"npm run start:dev --prefix microservices/whatsapp-service\" \"npm run start:dev --prefix microservices/sms-service\" \"npm run start:dev --prefix microservices/email-service\" \"npm run start:dev --prefix microservices/pdf-service\" \"npm run start:dev --prefix backend\" \"npm run dev --prefix frontend\" \"npm run dev --prefix ecomService\" \"npm run dev --prefix serviceperson\" \"npm run dev --prefix shopowner\"",
     "postinstall": "node scripts/launch.mjs install",
-    "push": "node scripts/push.mjs"
+    "push": "node scripts/push.mjs",
+    "test:flows": "node scripts/test-flows.mjs"
   },
   "devDependencies": {
     "concurrently": "^10.0.7"

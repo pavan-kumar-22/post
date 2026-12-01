@@ -11,8 +11,9 @@ import { ConfigService } from './config.service.js';
 import { DatabaseService } from './database.service.js';
 import type { Query } from './database.service.js';
 import { postLedger } from './ledger.js';
+import { releaseEarnings, gstShare } from './earnings.js';
 import { combine } from './materials.js';
-import { advanceAmount, commission } from './money.js';
+import { advanceAmount } from './money.js';
 import { ProvidersService } from './providers.service.js';
 import { RateCardService, withoutCost } from './rate-card.service.js';
 import type { PricedLine } from './rate-card.service.js';
@@ -164,7 +165,8 @@ export class ServicesService {
     );
     const milestones = await this.db.query(
       `SELECT id, seq, title, percent, amount_paise AS "amountPaise",
-              status, proof_urls AS "proofUrls", paid_at AS "paidAt"
+              status, proof_urls AS "proofUrls", paid_at AS "paidAt",
+              approved_at AS "approvedAt"
          FROM ~.service_milestones WHERE enquiry_id = $1 ORDER BY seq`,
       [id],
     );
@@ -345,7 +347,7 @@ export class ServicesService {
         id,
         ['QUOTED'],
         approve ? 'APPROVED' : 'MEASURED',
-        undefined,
+        approve ? undefined : 'contract = NULL, signed_at = NULL',
         [],
         query,
       );
@@ -367,7 +369,9 @@ export class ServicesService {
       [id],
     );
     if (!['QUOTED', 'APPROVED'].includes(enquiry.status)) {
-      throw new ConflictException('Quote must be ready before signing contract');
+      throw new ConflictException(
+        'Quote must be ready before signing contract',
+      );
     }
     const result = await this.providers.sendOtp(user.phone);
     await this.db.query(
@@ -451,7 +455,21 @@ export class ServicesService {
         [id],
       );
       if (!enquiry?.total_paise) {
-        throw new BadRequestException('Enquiry needs a quote before milestones');
+        throw new BadRequestException(
+          'Enquiry needs a quote before milestones',
+        );
+      }
+      const [started] = await query(
+        'SELECT 1 FROM ~.service_payments WHERE enquiry_id = $1 LIMIT 1',
+        [id],
+      );
+      if (started) {
+        throw new ConflictException(
+          'Stages cannot change after payments have started',
+        );
+      }
+      if (milestones.reduce((sum, m) => sum + m.percent, 0) !== 100) {
+        throw new BadRequestException('The stages must add up to 100%');
       }
       await query(
         `DELETE FROM ~.service_milestones
@@ -459,22 +477,21 @@ export class ServicesService {
         [id],
       );
       const created = [];
+      let allotted = 0;
       for (let i = 0; i < milestones.length; i++) {
         const m = milestones[i];
-        const amount = advanceAmount(enquiry.total_paise, m.percent);
+        // The last stage takes the rounding difference.
+        const amount: number =
+          i === milestones.length - 1
+            ? enquiry.total_paise - allotted
+            : advanceAmount(enquiry.total_paise, m.percent);
+        allotted += amount;
         const [row] = await query(
           `INSERT INTO ~.service_milestones
              (enquiry_id, seq, title, percent, amount_paise, status)
            VALUES ($1, $2, $3, $4, $5, $6)
            RETURNING id, seq, title, percent, amount_paise AS "amountPaise", status`,
-          [
-            id,
-            i + 1,
-            m.title,
-            m.percent,
-            amount,
-            i === 0 ? 'DUE' : 'LOCKED',
-          ],
+          [id, i + 1, m.title, m.percent, amount, i === 0 ? 'DUE' : 'LOCKED'],
         );
         created.push(row);
       }
@@ -584,8 +601,40 @@ export class ServicesService {
     });
   }
 
+  /** The office approves one stage, releasing the money paid for it. */
+  async approveMilestone(actorId: string, id: string, milestoneId: string) {
+    const { dealerCommissionBps } = await this.config.get();
+    return this.db.transaction(async (query) => {
+      const [stage] = await query(
+        `UPDATE ~.service_milestones m SET approved_at = now()
+           FROM ~.enquiries e
+          WHERE m.id = $1 AND m.enquiry_id = $2 AND e.id = m.enquiry_id
+            AND m.approved_at IS NULL
+            AND e.status IN ('IN_PROGRESS', 'WORK_DONE')
+        RETURNING m.id`,
+        [milestoneId, id],
+      );
+      if (!stage) {
+        throw new ConflictException(
+          'A stage can be approved once, after work on it has started',
+        );
+      }
+      await releaseEarnings(query, id, dealerCommissionBps);
+      await this.config.audit(
+        query,
+        actorId,
+        'enquiries',
+        id,
+        'APPROVE_MILESTONE',
+        { milestoneId },
+      );
+      return { id: milestoneId, approved: true };
+    });
+  }
+
   /** The office has checked the finished work. */
   async passInspection(id: string) {
+    const { dealerCommissionBps } = await this.config.get();
     return this.db.transaction(async (query) => {
       const row = await this.change(
         id,
@@ -597,33 +646,43 @@ export class ServicesService {
       );
       const [enq] = await query<{
         fulfilment_type: string;
+        total_paise: number;
         quote: SavedQuote | null;
-      }>('SELECT fulfilment_type, quote FROM ~.enquiries WHERE id = $1', [id]);
+      }>(
+        `SELECT fulfilment_type, total_paise, quote
+           FROM ~.enquiries WHERE id = $1`,
+        [id],
+      );
       if (enq?.fulfilment_type === 'DIRECT' && enq.quote) {
         const expenses = await query<{ total: number }>(
-          'SELECT COALESCE(sum(amount_paise), 0)::bigint AS total FROM ~.enquiry_expenses WHERE enquiry_id = $1',
+          `SELECT COALESCE(sum(amount_paise), 0)::bigint AS total
+             FROM ~.enquiry_expenses WHERE enquiry_id = $1`,
           [id],
         );
-        const actualCost = Number(expenses[0]?.total ?? 0);
-        const estCost = enq.quote.lines.reduce(
+        const actualCost = expenses[0]?.total ?? 0;
+        const estimatedCost = enq.quote.lines.reduce(
           (sum, line) => sum + (line.costPaise ?? 0),
           0,
         );
-        const cost = actualCost > 0 ? actualCost : estCost;
-        const margin = enq.quote.subtotalPaise - cost;
-        const rateBps =
-          enq.quote.subtotalPaise > 0
-            ? Math.round((margin * 10_000) / enq.quote.subtotalPaise)
-            : 0;
+        const sales =
+          enq.total_paise -
+          gstShare(enq.total_paise, {
+            totalPaise: enq.total_paise,
+            gstPaise: enq.quote.gstPaise,
+            quoteTotalPaise: enq.quote.totalPaise,
+          });
+        const margin = sales - (actualCost || estimatedCost);
+        // Profit of our own job: kept apart from commission in every report.
         await this.commissions.record(query, {
           sourceType: 'DIRECT_SERVICE',
           sourceId: id,
           partyType: 'PLATFORM',
-          basePaise: enq.quote.subtotalPaise,
-          rateBps,
+          basePaise: sales,
+          rateBps: sales > 0 ? Math.round((margin * 10_000) / sales) : 0,
           commissionPaise: margin,
         });
       }
+      await releaseEarnings(query, id, dealerCommissionBps);
       return row;
     });
   }
@@ -637,11 +696,16 @@ export class ServicesService {
       total_paise: number;
       address: { name: string; phone: string };
       paid: number;
+      signed: boolean;
     }>(
       `SELECT e.status, e.total_paise, e.address,
               COALESCE((SELECT sum(amount_paise) FROM ~.service_payments
                          WHERE enquiry_id = e.id AND status = 'PAID'), 0)
-                ::bigint AS paid
+                ::bigint AS paid,
+              COALESCE(e.signed_at IS NOT NULL
+                AND (e.contract->>'quoteVersion')::int = e.quote_version
+                AND (e.contract->>'totalPaise')::bigint = e.total_paise, false)
+                AS signed
          FROM ~.enquiries e WHERE e.id = $1`,
       [id],
     );
@@ -660,6 +724,10 @@ export class ServicesService {
     let milestoneId: string | null = null;
 
     if (enquiry.status === 'APPROVED') {
+      // A change order after signing needs a new signature before any money.
+      if (!enquiry.signed && enquiry.paid === 0) {
+        throw new ConflictException('Sign the contract first');
+      }
       purpose = 'ADVANCE';
       amount = dueMilestone
         ? dueMilestone.amount_paise
@@ -670,7 +738,10 @@ export class ServicesService {
       dueMilestone
     ) {
       purpose = 'MILESTONE';
-      amount = Math.min(dueMilestone.amount_paise, enquiry.total_paise - enquiry.paid);
+      amount = Math.min(
+        dueMilestone.amount_paise,
+        enquiry.total_paise - enquiry.paid,
+      );
       milestoneId = dueMilestone.id;
     } else if (enquiry.status === 'COMPLETED') {
       purpose = 'FINAL';
@@ -680,6 +751,43 @@ export class ServicesService {
     if (!purpose || amount <= 0) {
       throw new ConflictException('No payment is due now');
     }
+    const mode =
+      process.env.CASHFREE_ENV === 'production' ? 'production' : 'sandbox';
+
+    // Reopen the payment already waiting for this stage, never a second one.
+    const [open] = await this.db.query<{
+      id: string;
+      amount_paise: number;
+      payment_ref: string;
+      payment_session_id: string;
+    }>(
+      `SELECT id, amount_paise, payment_ref, payment_session_id
+         FROM ~.service_payments
+        WHERE enquiry_id = $1 AND purpose = $2 AND status = 'PENDING'
+          AND milestone_id IS NOT DISTINCT FROM $3`,
+      [id, purpose, milestoneId],
+    );
+    if (open) {
+      const remote = await this.providers.payment(open.payment_ref);
+      if (remote.status === 'PAID') {
+        await this.confirmPayments(id);
+        throw new ConflictException('This payment has already been received');
+      }
+      const usable = remote.status === 'ACTIVE';
+      if (usable && open.amount_paise === amount) {
+        return {
+          purpose,
+          amountPaise: amount,
+          paymentSessionId: open.payment_session_id,
+          mode,
+        };
+      }
+      // A replaced payment is still checked, in case money arrives for it.
+      await this.db.query(
+        'UPDATE ~.service_payments SET status = $2 WHERE id = $1',
+        [open.id, usable ? 'SUPERSEDED' : 'FAILED'],
+      );
+    }
 
     const payment = await this.providers.createPayment({
       amountPaise: amount,
@@ -687,12 +795,26 @@ export class ServicesService {
       phone: enquiry.address.phone,
       returnPath: `/services/${id}`,
     });
-    await this.db.query(
-      `INSERT INTO ~.service_payments
-         (enquiry_id, purpose, milestone_id, amount_paise, payment_ref, payment_session_id)
-       VALUES ($1, $2, $3, $4, $5, $6)`,
-      [id, purpose, milestoneId, amount, payment.orderId, payment.paymentSessionId],
-    );
+    try {
+      await this.db.query(
+        `INSERT INTO ~.service_payments (enquiry_id, purpose, milestone_id,
+           amount_paise, payment_ref, payment_session_id)
+         VALUES ($1, $2, $3, $4, $5, $6)`,
+        [
+          id,
+          purpose,
+          milestoneId,
+          amount,
+          payment.orderId,
+          payment.paymentSessionId,
+        ],
+      );
+    } catch (error) {
+      if ((error as { code?: string }).code !== '23505') throw error;
+      throw new ConflictException(
+        'A payment is already being opened. Please try again.',
+      );
+    }
     return {
       purpose,
       amountPaise: amount,
@@ -721,9 +843,11 @@ export class ServicesService {
       payment_ref: string;
     }>(
       `SELECT * FROM ~.service_payments
-        WHERE enquiry_id = $1 AND status = 'PENDING'`,
+        WHERE enquiry_id = $1 AND status IN ('PENDING', 'SUPERSEDED')`,
       [enquiryId],
     );
+    if (!pending.length) return;
+    const { dealerCommissionBps } = await this.config.get();
     for (const payment of pending) {
       const remote = await this.providers
         .payment(payment.payment_ref)
@@ -740,7 +864,8 @@ export class ServicesService {
       await this.db.transaction(async (query) => {
         const claimed = await query(
           `UPDATE ~.service_payments SET status = 'PAID'
-            WHERE id = $1 AND status = 'PENDING' RETURNING id`,
+            WHERE id = $1 AND status IN ('PENDING', 'SUPERSEDED')
+          RETURNING id`,
           [payment.id],
         );
         if (!claimed.length) return;
@@ -764,43 +889,12 @@ export class ServicesService {
             [enquiryId],
           );
         }
-
-        const [enq] = await query<{
-          fulfilment_type: string;
-          dealer_id: string | null;
-          commission_bps: number | null;
-        }>(
-          `SELECT e.fulfilment_type, e.dealer_id, d.commission_bps
-             FROM ~.enquiries e
-             LEFT JOIN ~.dealers d ON d.id = e.dealer_id
-            WHERE e.id = $1`,
-          [enquiryId],
-        );
-        if (enq?.fulfilment_type === 'DEALER' && enq.dealer_id) {
-          const cfg = await this.config.get();
-          const bps = enq.commission_bps ?? cfg.dealerCommissionBps;
-          const fee = commission(payment.amount_paise, bps);
-          const dealerNet = payment.amount_paise - fee;
-          await this.commissions.record(query, {
-            sourceType: 'DEALER_LEAD',
-            sourceId: payment.id,
-            partyType: 'DEALER',
-            partyId: enq.dealer_id,
-            basePaise: payment.amount_paise,
-            rateBps: bps,
-            commissionPaise: fee,
-          });
-          await postLedger(query, `service-pay:${payment.id}`, [
-            { account: 'GATEWAY_RECEIVABLE', debit: payment.amount_paise },
-            { account: 'DEALER_PAYABLE', partyId: enq.dealer_id, credit: dealerNet },
-            { account: 'COMMISSION_INCOME', credit: fee },
-          ]);
-        } else {
-          await postLedger(query, `enquiry:${enquiryId}`, [
-            { account: 'GATEWAY_RECEIVABLE', debit: payment.amount_paise },
-            { account: 'CUSTOMER_LIABILITY', credit: payment.amount_paise },
-          ]);
-        }
+        // Held for the customer until the work it pays for is approved.
+        await postLedger(query, `enquiry:${enquiryId}`, [
+          { account: 'GATEWAY_RECEIVABLE', debit: payment.amount_paise },
+          { account: 'CUSTOMER_LIABILITY', credit: payment.amount_paise },
+        ]);
+        await releaseEarnings(query, enquiryId, dealerCommissionBps);
       });
     }
   }

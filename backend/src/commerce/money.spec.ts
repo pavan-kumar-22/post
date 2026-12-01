@@ -1,9 +1,4 @@
-import {
-  advanceAmount,
-  commission,
-  gstFromExclusive,
-  ownDeliveryFee,
-} from './money.js';
+import { advanceAmount, commission, ownDeliveryFee } from './money.js';
 
 describe('money formulas', () => {
   it('matches the examples in the design document', () => {
@@ -19,10 +14,5 @@ describe('money formulas', () => {
 
   it('splits off the advance in whole paise', () => {
     expect(advanceAmount(438_499, 40)).toBe(175_400);
-  });
-
-  it('computes exclusive GST from basis points', () => {
-    expect(gstFromExclusive(100_000, 1800)).toBe(18_000);
-    expect(gstFromExclusive(100_000, 0)).toBe(0);
   });
 });

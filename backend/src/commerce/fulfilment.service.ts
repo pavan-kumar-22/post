@@ -130,6 +130,27 @@ export class FulfilmentService {
     }
   }
 
+  /** The office cancels an order the shop did not accept in time. */
+  async cancelOverdue(actorId: string, id: string) {
+    const [order] = await this.db.query<ShopOrder>(
+      `SELECT * FROM ~.shop_orders
+        WHERE id = $1 AND status = 'NEW' AND accept_by < now()`,
+      [id],
+    );
+    if (!order) {
+      throw new ConflictException(
+        'Only an order past its accept time can be cancelled',
+      );
+    }
+    await this.reject(order);
+    await this.db.query(
+      `INSERT INTO ~.audit_logs (actor_id, entity, entity_id, action)
+       VALUES ($1, 'shop_orders', $2, 'CANCEL_NOT_ACCEPTED')`,
+      [actorId, id],
+    );
+    return { id, status: 'REJECTED' };
+  }
+
   private reject(order: ShopOrder) {
     return this.db.transaction(async (query) => {
       await this.move(query, order.id, 'NEW', 'REJECTED');
@@ -149,7 +170,8 @@ export class FulfilmentService {
           [item.product_id, item.qty, order.order_id],
         );
       }
-      const amount = order.subtotal_paise + order.tax_paise + order.delivery_paise;
+      const amount =
+        order.subtotal_paise + order.tax_paise + order.delivery_paise;
       await query(
         `UPDATE ~.orders SET refund_due_paise = refund_due_paise + $2
           WHERE id = $1`,
@@ -263,7 +285,7 @@ export class FulfilmentService {
         'DELIVERED',
       );
       const items = await query<{ amount: number; bps: number }>(
-        `SELECT i.qty * i.unit_price_paise AS amount,
+        `SELECT i.qty * i.unit_price_paise - i.tax_paise AS amount,
                 COALESCE(s.commission_bps, c.commission_bps) AS bps
            FROM ~.order_items i
            JOIN ~.products p ON p.id = i.product_id
@@ -281,7 +303,8 @@ export class FulfilmentService {
           ? Math.round((fee * 10_000) / order.subtotal_paise)
           : 0;
       await query(
-        'UPDATE ~.shop_orders SET commission_paise = $2 WHERE id = $1',
+        `UPDATE ~.shop_orders SET commission_paise = $2, delivered_at = now()
+          WHERE id = $1`,
         [order.id, fee],
       );
       await this.commissions.record(query, {

@@ -25,6 +25,7 @@ import { PosService } from './pos.service.js';
 import { RateCardService } from './rate-card.service.js';
 import * as schemas from './schemas.js';
 import type {
+  Refund,
   Assignment,
   ChangeOrderCreate,
   ChangeOrderDecision,
@@ -192,7 +193,12 @@ export class OrdersController {
     @Param('id', { schema: id }) shopOrderId: string,
     @Body({ schema: schemas.returnRequest }) body: ReturnRequest,
   ) {
-    return this.orders.requestReturn(user.id, shopOrderId, body.reason);
+    return this.orders.requestReturn(
+      user.id,
+      shopOrderId,
+      body.reason,
+      body.items,
+    );
   }
 }
 
@@ -293,7 +299,21 @@ export class PosController {
 @Controller('dealer')
 @UseGuards(SignedIn('DEALER'))
 export class DealerController {
-  constructor(private readonly dealers: DealersService) {}
+  constructor(
+    private readonly dealers: DealersService,
+    private readonly services: ServicesService,
+  ) {}
+
+  /** A dealer reports on a job it has won. */
+  @Post('jobs/:id/progress')
+  @HttpCode(200)
+  progress(
+    @CurrentUser() user: User,
+    @Param('id', { schema: id }) enquiryId: string,
+    @Body({ schema: schemas.progress }) body: Progress,
+  ) {
+    return this.services.addProgress(user, enquiryId, body);
+  }
 
   @Get('leads')
   leads(@CurrentUser() user: User) {
@@ -482,6 +502,7 @@ export class AdminController {
     private readonly posService: PosService,
     private readonly dealersService: DealersService,
     private readonly commissionsService: CommissionsService,
+    private readonly fulfilmentService: FulfilmentService,
   ) {}
 
   @Get('service-items')
@@ -571,6 +592,29 @@ export class AdminController {
     return this.ordersService.allOrders();
   }
 
+  @Post('orders/:id/refund')
+  refund(
+    @CurrentUser() user: User,
+    @Param('id', { schema: id }) orderId: string,
+    @Body({ schema: schemas.refund }) body: Refund,
+  ) {
+    return this.ordersService.recordRefund(
+      user.id,
+      orderId,
+      body.amountPaise,
+      body.reference,
+    );
+  }
+
+  @Post('shop-orders/:id/cancel')
+  @HttpCode(200)
+  cancelOverdue(
+    @CurrentUser() user: User,
+    @Param('id', { schema: id }) shopOrderId: string,
+  ) {
+    return this.fulfilmentService.cancelOverdue(user.id, shopOrderId);
+  }
+
   @Get('pos-bills')
   posBills() {
     return this.posService.allBills();
@@ -588,7 +632,12 @@ export class AdminController {
     @Param('id', { schema: id }) returnId: string,
     @Body({ schema: schemas.returnDecision }) body: ReturnDecision,
   ) {
-    return this.ordersService.resolveReturn(user.id, returnId, body.approve);
+    return this.ordersService.resolveReturn(
+      user.id,
+      returnId,
+      body.approve,
+      body.restock,
+    );
   }
 
   @Get('shops')
@@ -687,6 +736,16 @@ export class AdminController {
     @Body({ schema: schemas.changeOrderCreate }) body: ChangeOrderCreate,
   ) {
     return this.services.addChangeOrder(user, enquiryId, body);
+  }
+
+  @Post('enquiries/:id/milestones/:milestoneId/approve')
+  @HttpCode(200)
+  approveMilestone(
+    @CurrentUser() user: User,
+    @Param('id', { schema: id }) enquiryId: string,
+    @Param('milestoneId', { schema: id }) milestoneId: string,
+  ) {
+    return this.services.approveMilestone(user.id, enquiryId, milestoneId);
   }
 
   @Post('enquiries/:id/inspection')

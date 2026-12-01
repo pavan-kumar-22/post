@@ -269,6 +269,33 @@ With `SMS_MODE=test` the sign-in code is `123456`, so anyone can sign in as any
 number. Use it only on your own computer. Production refuses sign-in unless
 `SMS_MODE=live`.
 
+## Money rules
+
+- Product prices include GST. Commission is worked out on the value without GST.
+- A shop's order is settled after the return time (`returnWindowDays`) when no return is
+  waiting. Approved returns are deducted, from a later settlement if already paid.
+- A return can cover some items. It restocks them (unless the admin says not to) and
+  reverses the matching commission.
+- Service advance needs a contract signed with an OTP. Money paid is held until the
+  office approves that stage or passes the inspection; only then is a dealer owed or a
+  direct job counted as income.
+- An order a shop did not accept in time can be cancelled by the admin. Refunds are
+  sent by hand and recorded under the order.
+
+## Tests
+
+```sh
+npm run test:flows
+```
+
+Builds and starts the backend and the services it needs on spare ports, runs every
+business flow against a temporary database schema and Cashfree sandbox, then removes
+its data. Stop it from running against production keys; it refuses
+`CASHFREE_ENV=production`.
+
+Database changes are migrations in `backend/src/commerce/migrations.ts`, applied on
+first use. Never edit one that has run; add a new one.
+
 ## API
 
 | Method | Path | Purpose |

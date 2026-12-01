@@ -28,7 +28,11 @@ export class PdfGatewayService {
   ) {}
 
   renderRaw(payload: object) {
-    return callService(this.client, 'pdf.generate', payload) as Promise<PdfReply>;
+    return callService(
+      this.client,
+      'pdf.generate',
+      payload,
+    ) as Promise<PdfReply>;
   }
 
   async orderInvoice(user: User, orderId: string) {
@@ -76,8 +80,7 @@ export class PdfGatewayService {
     );
     const cfg = await this.config.get();
     const deliveryPaise = Number(delivery?.delivery ?? 0);
-    const subtotalPaise =
-      order.total_paise - order.tax_paise - deliveryPaise;
+    const subtotalPaise = order.total_paise - order.tax_paise - deliveryPaise;
 
     return this.renderRaw({
       type: 'INVOICE',
@@ -98,7 +101,7 @@ export class PdfGatewayService {
         unit: 'pcs',
         ratePaise: Number(i.unit_price_paise),
         taxPaise: Number(i.tax_paise),
-        totalPaise: Number(i.unit_price_paise) * i.qty + Number(i.tax_paise),
+        totalPaise: Number(i.unit_price_paise) * i.qty,
       })),
       summary: {
         subtotalPaise,
@@ -144,13 +147,19 @@ export class PdfGatewayService {
       qty: number;
       unit_price_paise: number;
       tax_paise: number;
-    }>('SELECT name, qty, unit_price_paise, tax_paise FROM ~.pos_bill_items WHERE bill_id = $1', [billId]);
+    }>(
+      'SELECT name, qty, unit_price_paise, tax_paise FROM ~.pos_bill_items WHERE bill_id = $1',
+      [billId],
+    );
     const cfg = await this.config.get();
 
     return this.renderRaw({
       type: 'POS_RECEIPT',
       documentNo: bill.bill_no,
-      issuedAt: new Date(bill.billed_at).toISOString().slice(0, 16).replace('T', ' '),
+      issuedAt: new Date(bill.billed_at)
+        .toISOString()
+        .slice(0, 16)
+        .replace('T', ' '),
       brandName: cfg.appName,
       seller: {
         name: bill.shop_name,
@@ -167,7 +176,7 @@ export class PdfGatewayService {
         unit: 'pcs',
         ratePaise: Number(i.unit_price_paise),
         taxPaise: Number(i.tax_paise),
-        totalPaise: Number(i.unit_price_paise) * i.qty + Number(i.tax_paise),
+        totalPaise: Number(i.unit_price_paise) * i.qty,
       })),
       summary: {
         subtotalPaise: Number(bill.subtotal_paise),
@@ -239,7 +248,9 @@ export class PdfGatewayService {
     return this.renderRaw({
       type: mode === 'CONTRACT' ? 'SERVICE_CONTRACT' : 'SERVICE_QUOTE',
       documentNo: `${mode === 'CONTRACT' ? 'CTR' : 'QT'}-${enq.id.slice(0, 8).toUpperCase()}-V${enq.quote_version || 1}`,
-      issuedAt: new Date(enq.signed_at || enq.created_at).toISOString().slice(0, 10),
+      issuedAt: new Date(enq.signed_at || enq.created_at)
+        .toISOString()
+        .slice(0, 10),
       brandName: cfg.appName,
       brandSubtitle: `${enq.category} Service`,
       customer: {
@@ -312,7 +323,9 @@ export class PdfGatewayService {
       lines: [
         {
           title: `${row.party_type} Settlement Payout`,
-          subtitle: row.payout_ref ? `Payout Ref: ${row.payout_ref}` : 'Pending transfer',
+          subtitle: row.payout_ref
+            ? `Payout Ref: ${row.payout_ref}`
+            : 'Pending transfer',
           qty: 1,
           unit: 'batch',
           ratePaise: Number(row.gross_paise),

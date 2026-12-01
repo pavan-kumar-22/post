@@ -8,6 +8,8 @@ export interface LedgerLine {
     | 'SHOP_PAYABLE'
     | 'DEALER_PAYABLE'
     | 'COMMISSION_INCOME'
+    | 'SERVICE_INCOME'
+    | 'GST_PAYABLE'
     | 'DELIVERY_INCOME'
     | 'REFUND_PAYABLE'
     | 'SETTLEMENT_CLEARING'

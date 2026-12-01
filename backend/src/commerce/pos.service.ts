@@ -2,7 +2,7 @@ import { BadRequestException, Injectable } from '@nestjs/common';
 import { CatalogueService } from './catalogue.service.js';
 import { ConfigService } from './config.service.js';
 import { DatabaseService } from './database.service.js';
-import { gstFromExclusive } from './money.js';
+import { gstIncluded } from './money.js';
 import type { PosBill, PosSync } from './schemas.js';
 
 export interface ConflictItem {
@@ -30,7 +30,13 @@ export class PosService {
     const shopId = await this.catalogue.shopOf(ownerId);
     const results = [];
     for (const bill of bills) {
-      results.push(await this.recordBill(ownerId, shopId, bill));
+      results.push(
+        await this.recordBill(ownerId, shopId, bill).catch((error: unknown) => {
+          // The same bill arrived twice at once: read the one that was saved.
+          if ((error as { code?: string }).code !== '23505') throw error;
+          return this.recordBill(ownerId, shopId, bill);
+        }),
+      );
     }
     return { synced: results.length, bills: results };
   }
@@ -43,8 +49,8 @@ export class PosService {
       total_paise: number;
     }>(
       `SELECT id, bill_no, has_stock_conflict, total_paise
-         FROM ~.pos_bills WHERE client_uuid = $1`,
-      [bill.clientUuid],
+         FROM ~.pos_bills WHERE client_uuid = $1 AND shop_id = $2`,
+      [bill.clientUuid, shopId],
     );
     if (existing) {
       return {
@@ -65,8 +71,8 @@ export class PosService {
         total_paise: number;
       }>(
         `SELECT id, bill_no, has_stock_conflict, total_paise
-           FROM ~.pos_bills WHERE client_uuid = $1`,
-        [bill.clientUuid],
+           FROM ~.pos_bills WHERE client_uuid = $1 AND shop_id = $2`,
+        [bill.clientUuid, shopId],
       );
       if (dup) {
         return {
@@ -87,8 +93,9 @@ export class PosService {
         id: string;
         name: string;
         gst_bps: number;
+        price_paise: number;
       }>(
-        `SELECT id, name, gst_bps FROM ~.products
+        `SELECT id, name, gst_bps, price_paise FROM ~.products
           WHERE shop_id = $1 AND id = ANY($2::uuid[])`,
         [shopId, productIds],
       );
@@ -98,15 +105,31 @@ export class PosService {
         );
       }
 
+      // The customer already paid the device's price, so it stands; anything
+      // that differs from the catalogue is flagged for review.
+      const differences: object[] = [];
       let subtotal = 0;
       let taxTotal = 0;
       const lines = sorted.map((item) => {
         const product = products.find((p) => p.id === item.productId)!;
-        const lineSubtotal = item.qty * item.unitPricePaise;
-        const gstBps = item.gstBps || product.gst_bps || 0;
-        const taxPaise = gstFromExclusive(lineSubtotal, gstBps);
-        subtotal += lineSubtotal;
+        const paid = item.qty * item.unitPricePaise;
+        const gstBps = product.gst_bps;
+        const taxPaise = gstIncluded(paid, gstBps);
+        subtotal += paid - taxPaise;
         taxTotal += taxPaise;
+        if (
+          item.unitPricePaise !== product.price_paise ||
+          (item.gstBps && item.gstBps !== gstBps)
+        ) {
+          differences.push({
+            productId: item.productId,
+            name: product.name,
+            billedPaise: item.unitPricePaise,
+            cataloguePaise: product.price_paise,
+            billedGstBps: item.gstBps,
+            catalogueGstBps: gstBps,
+          });
+        }
         return { ...item, name: product.name, gstBps, taxPaise };
       });
       const total = subtotal + taxTotal;
@@ -144,8 +167,8 @@ export class PosService {
         `INSERT INTO ~.pos_bills
            (shop_id, client_uuid, bill_no, customer_name, customer_phone,
             subtotal_paise, tax_paise, total_paise, payment_mode,
-            has_stock_conflict, conflict_items, billed_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12)
+            has_stock_conflict, conflict_items, billed_at, price_differences)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12, $13::jsonb)
          RETURNING id`,
         [
           shopId,
@@ -160,6 +183,7 @@ export class PosService {
           conflicts.length > 0,
           JSON.stringify(conflicts),
           bill.billedAt ?? new Date().toISOString(),
+          JSON.stringify(differences),
         ],
       );
 
@@ -199,7 +223,19 @@ export class PosService {
         );
       }
 
+      if (differences.length > 0) {
+        await this.config.audit(
+          query,
+          ownerId,
+          'pos_bills',
+          saved.id,
+          'POS_PRICE_DIFFERENCE',
+          { billNo: bill.billNo, differences },
+        );
+      }
+
       return {
+        priceDifferences: differences,
         id: saved.id,
         clientUuid: bill.clientUuid,
         billNo: bill.billNo,
@@ -246,6 +282,7 @@ export class PosService {
               b.total_paise AS "totalPaise", b.payment_mode AS "paymentMode",
               b.has_stock_conflict AS "hasStockConflict",
               b.conflict_items AS "conflictItems",
+              b.price_differences AS "priceDifferences",
               b.billed_at AS "billedAt", b.synced_at AS "syncedAt",
               COALESCE(
                 json_agg(json_build_object(

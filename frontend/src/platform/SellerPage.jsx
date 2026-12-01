@@ -34,7 +34,7 @@ function Orders({ onChange }) {
           <p>
             {order.items.map((i) => `${i.name} × ${i.qty}`).join(', ')}
             <br />
-            {rupees(order.subtotalPaise)} + delivery{' '}
+            {rupees(order.subtotalPaise + order.taxPaise)} + delivery{' '}
             {rupees(order.deliveryPaise)}
           </p>
           <p>

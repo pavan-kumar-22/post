@@ -48,11 +48,11 @@ export class CommissionsService {
   async overview() {
     const [totals] = await this.db.query(
       `SELECT
-         COALESCE(sum(commission_paise) FILTER (WHERE status <> 'REVERSED'), 0)::bigint AS "totalCommissionPaise",
-         COALESCE(sum(commission_paise) FILTER (WHERE source_type = 'SHOP_ORDER' AND status <> 'REVERSED'), 0)::bigint AS "ecommerceCommissionPaise",
+         COALESCE(sum(commission_paise - reversed_paise) FILTER (WHERE status <> 'REVERSED' AND source_type <> 'DIRECT_SERVICE'), 0)::bigint AS "totalCommissionPaise",
+         COALESCE(sum(commission_paise - reversed_paise) FILTER (WHERE source_type = 'SHOP_ORDER' AND status <> 'REVERSED'), 0)::bigint AS "ecommerceCommissionPaise",
          COALESCE(sum(commission_paise) FILTER (WHERE source_type = 'DEALER_LEAD' AND status <> 'REVERSED'), 0)::bigint AS "dealerCommissionPaise",
          COALESCE(sum(commission_paise) FILTER (WHERE source_type = 'DIRECT_SERVICE' AND status <> 'REVERSED'), 0)::bigint AS "directServiceMarginPaise",
-         COALESCE(sum(commission_paise) FILTER (WHERE status = 'ACCRUED'), 0)::bigint AS "unsettledCommissionPaise"
+         COALESCE(sum(commission_paise - reversed_paise) FILTER (WHERE status = 'ACCRUED' AND source_type <> 'DIRECT_SERVICE'), 0)::bigint AS "unsettledCommissionPaise"
        FROM ~.commission_records`,
     );
 
@@ -114,114 +114,111 @@ export class CommissionsService {
     return { totals, ops, byShop, byDealer, recentRecords, recentAudits };
   }
 
+  /**
+   * Pays what the ledger says a shop or dealer is owed and has not been paid:
+   * sales less commission, less approved returns. A shop's order counts only
+   * after its return time has passed and no return is waiting. Deductions that
+   * are larger than new sales carry forward.
+   */
   async runSettlement(actorId: string, { partyType, partyId }: SettlementRun) {
+    const { returnWindowDays } = await this.config.get();
     return this.db.transaction(async (query) => {
-      if (partyType === 'SHOP') {
-        const [shop] = await query<{ id: string; name: string }>(
-          'SELECT id, name FROM ~.shops WHERE id = $1',
-          [partyId],
-        );
-        if (!shop) throw new NotFoundException('Shop not found');
-
-        const orders = await query<{
-          id: string;
-          subtotal_paise: number;
-          delivery_method: string;
-          delivery_paise: number;
-          commission_paise: number;
-        }>(
-          `SELECT id, subtotal_paise, delivery_method, delivery_paise,
-                  COALESCE(commission_paise, 0) AS commission_paise
-             FROM ~.shop_orders
-            WHERE shop_id = $1 AND status = 'DELIVERED' AND settlement_id IS NULL
-            FOR UPDATE`,
-          [partyId],
-        );
-        if (!orders.length) {
-          throw new BadRequestException('No unsettled delivered orders for this shop');
-        }
-        const gross = orders.reduce(
-          (sum, o) =>
-            sum +
-            o.subtotal_paise +
-            (o.delivery_method === 'SHOP' ? o.delivery_paise : 0),
-          0,
-        );
-        const fee = orders.reduce((sum, o) => sum + Number(o.commission_paise), 0);
-        const net = gross - fee;
-
-        const [settlement] = await query<{ id: string }>(
-          `INSERT INTO ~.settlements
-             (party_type, party_id, party_name, gross_paise, commission_paise, net_payable_paise)
-           VALUES ('SHOP', $1, $2, $3, $4, $5)
-           RETURNING id`,
-          [partyId, shop.name, gross, fee, net],
-        );
-        const ids = orders.map((o) => o.id);
-        await query(
-          'UPDATE ~.shop_orders SET settlement_id = $2 WHERE id = ANY($1::uuid[])',
-          [ids, settlement.id],
-        );
-        await query(
-          `UPDATE ~.commission_records
-              SET status = 'SETTLED', settlement_id = $2
-            WHERE source_type = 'SHOP_ORDER' AND source_id = ANY($1::uuid[])`,
-          [ids, settlement.id],
-        );
-        await postLedger(query, `settlement:${settlement.id}`, [
-          { account: 'SHOP_PAYABLE', partyId, debit: net },
-          { account: 'SETTLEMENT_CLEARING', partyId, credit: net },
-        ]);
-        await this.config.audit(
-          query,
-          actorId,
-          'settlements',
-          settlement.id,
-          'CREATE_SETTLEMENT',
-          { partyType, partyId, net },
-        );
-        return { id: settlement.id, partyName: shop.name, grossPaise: gross, commissionPaise: fee, netPayablePaise: net };
-      }
-
-      const [dealer] = await query<{ id: string; business_name: string }>(
-        'SELECT id, business_name FROM ~.dealers WHERE id = $1',
+      // Locking the party stops two runs paying the same lines.
+      const [party] = await query<{ name: string }>(
+        partyType === 'SHOP'
+          ? 'SELECT name FROM ~.shops WHERE id = $1 FOR UPDATE'
+          : 'SELECT business_name AS name FROM ~.dealers WHERE id = $1 FOR UPDATE',
         [partyId],
       );
-      if (!dealer) throw new NotFoundException('Dealer not found');
-
-      const records = await query<{
-        id: string;
-        base_paise: number;
-        commission_paise: number;
+      if (!party) {
+        throw new NotFoundException(
+          partyType === 'SHOP' ? 'Shop not found' : 'Dealer not found',
+        );
+      }
+      const lines = await query<{
+        id: number;
+        debit_paise: number;
+        credit_paise: number;
+        shop_order_id: string | null;
+        commission_paise: number | null;
       }>(
-        `SELECT id, base_paise, commission_paise
-           FROM ~.commission_records
-          WHERE party_type = 'DEALER' AND party_id = $1 AND status = 'ACCRUED'
-          FOR UPDATE`,
-        [partyId],
+        partyType === 'SHOP'
+          ? `SELECT l.id, l.debit_paise, l.credit_paise,
+                    so.id AS shop_order_id, so.commission_paise
+               FROM ~.ledger_entries l
+               LEFT JOIN ~.returns r ON l.ref = 'return:' || r.id
+               JOIN ~.shop_orders so
+                 ON so.id = r.shop_order_id OR l.ref = 'shop-order:' || so.id
+              WHERE l.account = 'SHOP_PAYABLE' AND l.party_id = $1
+                AND so.delivered_at <= now() - make_interval(days => $2)
+                AND NOT EXISTS (SELECT 1 FROM ~.returns w
+                      WHERE w.shop_order_id = so.id AND w.status = 'REQUESTED')
+                AND NOT EXISTS (SELECT 1 FROM ~.settlement_entries se
+                      WHERE se.ledger_id = l.id)`
+          : `SELECT l.id, l.debit_paise, l.credit_paise,
+                    NULL AS shop_order_id, NULL AS commission_paise
+               FROM ~.ledger_entries l
+              WHERE l.account = 'DEALER_PAYABLE' AND l.party_id = $1
+                AND l.ref LIKE 'release:%' AND $2::int >= 0
+                AND NOT EXISTS (SELECT 1 FROM ~.settlement_entries se
+                      WHERE se.ledger_id = l.id)`,
+        [partyId, returnWindowDays],
       );
-      if (!records.length) {
-        throw new BadRequestException('No unsettled dealer records');
+      const credit = lines.reduce((sum, l) => sum + l.credit_paise, 0);
+      const refunds = lines.reduce((sum, l) => sum + l.debit_paise, 0);
+      const net = credit - refunds;
+      if (net <= 0) {
+        throw new BadRequestException(
+          'Nothing is payable now. Newer sales count after the return time, and deductions carry forward.',
+        );
       }
-      const gross = records.reduce((s, r) => s + Number(r.base_paise), 0);
-      const fee = records.reduce((s, r) => s + Number(r.commission_paise), 0);
-      const net = gross - fee;
+      const orderIds = lines
+        .filter((line) => line.credit_paise > 0 && line.shop_order_id)
+        .map((line) => line.shop_order_id);
+      let fee = lines
+        .filter((line) => line.credit_paise > 0)
+        .reduce((sum, line) => sum + (line.commission_paise ?? 0), 0);
+      if (partyType === 'DEALER') {
+        const [total] = await query<{ fee: number }>(
+          `SELECT COALESCE(sum(commission_paise - reversed_paise), 0)::bigint
+                    AS fee
+             FROM ~.commission_records
+            WHERE party_type = 'DEALER' AND party_id = $1
+              AND status = 'ACCRUED'`,
+          [partyId],
+        );
+        fee = total.fee;
+      }
+      const gross = credit + fee;
 
       const [settlement] = await query<{ id: string }>(
-        `INSERT INTO ~.settlements
-           (party_type, party_id, party_name, gross_paise, commission_paise, net_payable_paise)
-         VALUES ('DEALER', $1, $2, $3, $4, $5)
-         RETURNING id`,
-        [partyId, dealer.business_name, gross, fee, net],
+        `INSERT INTO ~.settlements (party_type, party_id, party_name,
+           gross_paise, commission_paise, refunds_paise, net_payable_paise)
+         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
+        [partyType, partyId, party.name, gross, fee, refunds, net],
       );
       await query(
-        `UPDATE ~.commission_records
-            SET status = 'SETTLED', settlement_id = $2
-          WHERE id = ANY($1::uuid[])`,
-        [records.map((r) => r.id), settlement.id],
+        `INSERT INTO ~.settlement_entries (ledger_id, settlement_id)
+         SELECT unnest($1::bigint[]), $2`,
+        [lines.map((line) => line.id), settlement.id],
+      );
+      await query(
+        'UPDATE ~.shop_orders SET settlement_id = $2 WHERE id = ANY($1::uuid[])',
+        [orderIds, settlement.id],
+      );
+      await query(
+        `UPDATE ~.commission_records SET status = 'SETTLED', settlement_id = $3
+          WHERE status = 'ACCRUED' AND party_type = $1
+            AND ($1 = 'DEALER' AND party_id = $2
+                 OR $1 = 'SHOP' AND source_id = ANY($4::uuid[]))`,
+        [partyType, partyId, settlement.id, orderIds],
       );
       await postLedger(query, `settlement:${settlement.id}`, [
-        { account: 'DEALER_PAYABLE', partyId, debit: net },
+        {
+          account: partyType === 'SHOP' ? 'SHOP_PAYABLE' : 'DEALER_PAYABLE',
+          partyId,
+          debit: net,
+        },
         { account: 'SETTLEMENT_CLEARING', partyId, credit: net },
       ]);
       await this.config.audit(
@@ -234,15 +231,20 @@ export class CommissionsService {
       );
       return {
         id: settlement.id,
-        partyName: dealer.business_name,
+        partyName: party.name,
         grossPaise: gross,
         commissionPaise: fee,
+        refundsPaise: refunds,
         netPayablePaise: net,
       };
     });
   }
 
-  async markPaid(actorId: string, settlementId: string, { payoutRef }: SettlementPay) {
+  async markPaid(
+    actorId: string,
+    settlementId: string,
+    { payoutRef }: SettlementPay,
+  ) {
     return this.db.transaction(async (query) => {
       const [row] = await query<{
         id: string;

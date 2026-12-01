@@ -12,6 +12,7 @@ import { ConfigService } from './config.service.js';
 import { DatabaseService } from './database.service.js';
 import type { Query } from './database.service.js';
 import { postLedger } from './ledger.js';
+import { proportion } from './money.js';
 import { ProvidersService } from './providers.service.js';
 import type { NewOrder } from './schemas.js';
 
@@ -199,7 +200,8 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
                   'id', so.id, 'shopName', s.name, 'status', so.status,
                   'deliveryMethod', so.delivery_method,
                   'subtotalPaise', so.subtotal_paise,
-                  'commissionPaise', so.commission_paise
+                  'commissionPaise', so.commission_paise,
+                  'overdue', so.status = 'NEW' AND so.accept_by < now()
                 )) FILTER (WHERE so.id IS NOT NULL),
                 '[]'
               ) AS shops
@@ -351,37 +353,115 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
-  async requestReturn(customerId: string, shopOrderId: string, reason: string) {
-    const [so] = await this.db.query<{
-      id: string;
-      status: string;
-      subtotal_paise: number;
-      tax_paise: number;
-    }>(
-      `SELECT so.id, so.status, so.subtotal_paise, so.tax_paise
+  /** A return of some or all items, inside the return window. */
+  async requestReturn(
+    customerId: string,
+    shopOrderId: string,
+    reason: string,
+    wanted?: { productId: string; qty: number }[],
+  ) {
+    const { returnWindowDays } = await this.config.get();
+    const [so] = await this.db.query<{ status: string; open: boolean }>(
+      `SELECT so.status,
+              so.delivered_at >= now() - make_interval(days => $3) AS open
          FROM ~.shop_orders so
          JOIN ~.orders o ON o.id = so.order_id
         WHERE so.id = $1 AND o.customer_id = $2`,
-      [shopOrderId, customerId],
+      [shopOrderId, customerId, returnWindowDays],
     );
     if (!so) throw new NotFoundException('Shop order not found');
     if (so.status !== 'DELIVERED') {
       throw new ConflictException('Returns can be requested after delivery');
     }
-    const [existing] = await this.db.query(
-      'SELECT id FROM ~.returns WHERE shop_order_id = $1',
+    if (!so.open) {
+      throw new ConflictException(
+        `The ${returnWindowDays}-day return time has passed`,
+      );
+    }
+    const bought = await this.db.query<{
+      product_id: string;
+      qty: number;
+      unit_price_paise: number;
+      tax_paise: number;
+    }>(
+      `SELECT product_id, qty, unit_price_paise, tax_paise
+         FROM ~.order_items WHERE shop_order_id = $1`,
       [shopOrderId],
     );
-    if (existing) {
-      throw new ConflictException('A return request already exists');
-    }
-    const refundPaise = so.subtotal_paise + so.tax_paise;
-    const [created] = await this.db.query(
-      `INSERT INTO ~.returns (shop_order_id, customer_id, reason, refund_paise)
-       VALUES ($1, $2, $3, $4) RETURNING id, status, refund_paise AS "refundPaise"`,
-      [shopOrderId, customerId, reason, refundPaise],
-    );
-    return created;
+    const items = (
+      wanted ?? bought.map((i) => ({ productId: i.product_id, qty: i.qty }))
+    ).map(({ productId, qty }, index, all) => {
+      const line = bought.find((item) => item.product_id === productId);
+      const repeated =
+        all.findIndex((i) => i.productId === productId) !== index;
+      if (!line || repeated || qty > line.qty) {
+        throw new BadRequestException('Check the items you want to return');
+      }
+      return {
+        productId,
+        qty,
+        refundPaise: qty * line.unit_price_paise,
+        taxPaise: proportion(line.tax_paise, qty, line.qty),
+      };
+    });
+    const refundPaise = items.reduce((sum, item) => sum + item.refundPaise, 0);
+
+    return this.db.transaction(async (query) => {
+      // Locked, so two quick requests cannot both be accepted.
+      await query('SELECT 1 FROM ~.shop_orders WHERE id = $1 FOR UPDATE', [
+        shopOrderId,
+      ]);
+      const [existing] = await query(
+        `SELECT 1 FROM ~.returns
+          WHERE shop_order_id = $1 AND status <> 'REJECTED'`,
+        [shopOrderId],
+      );
+      if (existing) {
+        throw new ConflictException('A return request already exists');
+      }
+      const [created] = await query(
+        `INSERT INTO ~.returns
+           (shop_order_id, customer_id, reason, refund_paise, items)
+         VALUES ($1, $2, $3, $4, $5)
+         RETURNING id, status, refund_paise AS "refundPaise"`,
+        [shopOrderId, customerId, reason, refundPaise, JSON.stringify(items)],
+      );
+      return created;
+    });
+  }
+
+  /** Records money the office has sent back to a customer. */
+  async recordRefund(
+    actorId: string,
+    orderId: string,
+    amountPaise: number,
+    reference: string,
+  ) {
+    return this.db.transaction(async (query) => {
+      const [order] = await query<{ refund_due_paise: number }>(
+        `UPDATE ~.orders SET refund_due_paise = refund_due_paise - $2
+          WHERE id = $1 AND refund_due_paise >= $2
+        RETURNING refund_due_paise`,
+        [orderId, amountPaise],
+      );
+      if (!order) {
+        throw new ConflictException('This is more than the refund due');
+      }
+      const [refund] = await query<{ id: string }>(
+        `INSERT INTO ~.refunds (order_id, amount_paise, reference, by_user)
+         VALUES ($1, $2, $3, $4) RETURNING id`,
+        [orderId, amountPaise, reference, actorId],
+      );
+      await postLedger(query, `refund:${refund.id}`, [
+        { account: 'REFUND_PAYABLE', debit: amountPaise },
+        { account: 'BANK', credit: amountPaise },
+      ]);
+      await this.config.audit(query, actorId, 'orders', orderId, 'REFUND', {
+        amountPaise,
+        reference,
+      });
+      return { id: refund.id, refundDuePaise: order.refund_due_paise };
+    });
   }
 
   listReturns() {
@@ -398,13 +478,18 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
     );
   }
 
-  async resolveReturn(actorId: string, returnId: string, approve: boolean) {
+  async resolveReturn(
+    actorId: string,
+    returnId: string,
+    approve: boolean,
+    restock = true,
+  ) {
     return this.db.transaction(async (query) => {
       const [ret] = await query<{
-        id: string;
         shop_order_id: string;
         status: string;
         refund_paise: number;
+        items: { productId: string; qty: number; taxPaise: number }[];
       }>('SELECT * FROM ~.returns WHERE id = $1 FOR UPDATE', [returnId]);
       if (!ret) throw new NotFoundException('Return request not found');
       if (ret.status !== 'REQUESTED') {
@@ -412,55 +497,101 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
       }
       if (!approve) {
         await query(
-          `UPDATE ~.returns SET status = 'REJECTED', resolved_at = now() WHERE id = $1`,
+          `UPDATE ~.returns SET status = 'REJECTED', resolved_at = now()
+            WHERE id = $1`,
           [returnId],
         );
         return { id: returnId, status: 'REJECTED' };
       }
 
       const [so] = await query<{
-        id: string;
         order_id: string;
         shop_id: string;
+        subtotal_paise: number;
         commission_paise: number;
+        bought: number;
       }>(
-        'SELECT id, order_id, shop_id, COALESCE(commission_paise, 0) AS commission_paise FROM ~.shop_orders WHERE id = $1',
+        `SELECT so.order_id, so.shop_id, so.subtotal_paise,
+                COALESCE(so.commission_paise, 0) AS commission_paise,
+                (SELECT sum(qty) FROM ~.order_items
+                  WHERE shop_order_id = so.id)::int AS bought
+           FROM ~.shop_orders so WHERE so.id = $1 FOR UPDATE`,
         [ret.shop_order_id],
       );
-      const revCommission = Number(so.commission_paise);
-      const shopDebit = Math.max(0, ret.refund_paise - revCommission);
+      const returned = ret.items.reduce((sum, item) => sum + item.qty, 0);
+      const full = returned === so.bought;
+      const tax = ret.items.reduce((sum, item) => sum + item.taxPaise, 0);
+      const reversed = full
+        ? so.commission_paise
+        : proportion(
+            so.commission_paise,
+            ret.refund_paise - tax,
+            so.subtotal_paise,
+          );
 
+      if (restock) {
+        for (const item of ret.items) {
+          await query(
+            'UPDATE ~.stock SET on_hand = on_hand + $2 WHERE product_id = $1',
+            [item.productId, item.qty],
+          );
+          await query(
+            `INSERT INTO ~.stock_movements
+               (product_id, type, qty, ref, actor_id)
+             VALUES ($1, 'RETURN', $2, $3, $4)`,
+            [item.productId, item.qty, returnId, actorId],
+          );
+        }
+      }
       await query(
-        `UPDATE ~.returns
-            SET status = 'APPROVED',
-                commission_reversed_paise = $2,
-                resolved_at = now()
+        `UPDATE ~.returns SET status = 'APPROVED', restocked = $3,
+                commission_reversed_paise = $2, resolved_at = now()
           WHERE id = $1`,
-        [returnId, revCommission],
+        [returnId, reversed, restock],
       );
+      if (full) {
+        await query(
+          `UPDATE ~.shop_orders SET status = 'RETURNED' WHERE id = $1`,
+          [ret.shop_order_id],
+        );
+      }
       await query(
-        `UPDATE ~.shop_orders SET status = 'RETURNED' WHERE id = $1`,
-        [so.id],
-      );
-      await query(
-        `UPDATE ~.orders SET refund_due_paise = refund_due_paise + $2 WHERE id = $1`,
+        `UPDATE ~.orders SET refund_due_paise = refund_due_paise + $2
+          WHERE id = $1`,
         [so.order_id, ret.refund_paise],
       );
       await query(
-        `UPDATE ~.commission_records SET status = 'REVERSED'
+        `UPDATE ~.commission_records
+            SET reversed_paise = reversed_paise + $2,
+                status = CASE WHEN reversed_paise + $2 >= commission_paise
+                              THEN 'REVERSED' ELSE status END
           WHERE source_type = 'SHOP_ORDER' AND source_id = $1`,
-        [so.id],
+        [ret.shop_order_id, reversed],
       );
+      // Taken from what the shop is owed, now or at its next settlement.
       await postLedger(query, `return:${returnId}`, [
-        { account: 'SHOP_PAYABLE', partyId: so.shop_id, debit: shopDebit },
-        { account: 'COMMISSION_INCOME', debit: revCommission },
-        { account: 'REFUND_PAYABLE', credit: shopDebit + revCommission },
+        {
+          account: 'SHOP_PAYABLE',
+          partyId: so.shop_id,
+          debit: ret.refund_paise - reversed,
+        },
+        { account: 'COMMISSION_INCOME', debit: reversed },
+        { account: 'REFUND_PAYABLE', credit: ret.refund_paise },
       ]);
-      await this.config.audit(query, actorId, 'returns', returnId, 'APPROVE_RETURN', {
+      await this.config.audit(
+        query,
+        actorId,
+        'returns',
+        returnId,
+        'APPROVE_RETURN',
+        { refundPaise: ret.refund_paise, commissionReversedPaise: reversed },
+      );
+      return {
+        id: returnId,
+        status: 'APPROVED',
         refundPaise: ret.refund_paise,
-        revCommission,
-      });
-      return { id: returnId, status: 'APPROVED', refundPaise: ret.refund_paise };
+        commissionReversedPaise: reversed,
+      };
     });
   }
 

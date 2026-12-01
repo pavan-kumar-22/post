@@ -1,6 +1,6 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { DatabaseService } from './database.service.js';
-import { gstFromExclusive, ownDeliveryFee } from './money.js';
+import { gstIncluded, ownDeliveryFee } from './money.js';
 import { ProvidersService } from './providers.service.js';
 import type { Address, Checkout, DeliveryMethod } from './schemas.js';
 
@@ -132,20 +132,18 @@ export class CheckoutService {
             qty,
             unitPaise: product.price_paise,
             gstBps: product.gst_bps ?? 0,
-            taxPaise: gstFromExclusive(lineTotal, product.gst_bps ?? 0),
+            taxPaise: gstIncluded(lineTotal, product.gst_bps ?? 0),
             hsnCode: product.hsn_code ?? '',
             weightGrams: product.weight_grams,
           };
         });
-      return {
-        shop,
-        lines,
-        subtotalPaise: lines.reduce(
-          (sum, line) => sum + line.qty * line.unitPaise,
-          0,
-        ),
-        taxPaise: lines.reduce((sum, line) => sum + line.taxPaise, 0),
-      };
+      const taxPaise = lines.reduce((sum, line) => sum + line.taxPaise, 0);
+      const paid = lines.reduce(
+        (sum, line) => sum + line.qty * line.unitPaise,
+        0,
+      );
+      // Prices include GST, so the subtotal is what remains without it.
+      return { shop, lines, subtotalPaise: paid - taxPaise, taxPaise };
     });
   }
 

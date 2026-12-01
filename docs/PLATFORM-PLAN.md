@@ -1,6 +1,25 @@
 # Commerce, POS and Home Services Platform: plan and phases
 
-Date: 1 December 2026 · Status: **waiting for your approval** · No code changes start before that.
+Date: 1 December 2026 · Status: **approved; phase 0 done, waiting for your review before phase 1**
+
+### Phase 0 result
+All 16 end-to-end checks of `npm run test:flows` pass. Section 2 describes the code
+**before** phase 0.
+
+| Problem (2.3) | Now |
+| --- | --- |
+| 1, 3 Settlements | Paid from the ledger, GST included; later returns deducted |
+| 2 Returns | Window checked, stock returned, matching commission reversed, part returns |
+| 4 Dealer share | Owed only for approved stages or after inspection |
+| 5 Contract | Required before the advance |
+| 6 Double payment | One open payment for each stage; the same page is reopened |
+| 7 Direct jobs | Income and GST recorded on approval; kept out of commission totals |
+| 8 Counter prices | Device price kept and flagged when it differs from the catalogue |
+| 9 Accept time | Admin sees late orders and can cancel them (not automatic) |
+| 10 Refunds | Recorded with a reference. Sending money through the gateway is phase 6 |
+| 12 Migrations | Added |
+| Found during testing | Dealers had no way to report progress: route added |
+
 
 ---
 
