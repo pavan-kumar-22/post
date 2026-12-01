@@ -126,6 +126,90 @@ figure {
   color: var(--text-h);
 }
 
+.card a.price {
+  text-decoration: none;
+  color: var(--text-h);
+}
+
+.card button.link {
+  width: auto;
+  padding: 0;
+  background: none;
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+.card details {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 10px 12px;
+}
+
+.card table {
+  width: 100%;
+  border-collapse: collapse;
+  color: var(--text-h);
+
+  th,
+  td {
+    border: 1px solid var(--border);
+    padding: 6px 8px;
+    text-align: left;
+  }
+}
+
+/* Printing a job page prints only the material list. */
+@media print {
+  body:has(.printable) * {
+    visibility: hidden;
+  }
+
+  .printable,
+  .printable * {
+    visibility: visible !important;
+    color: #000;
+  }
+
+  .printable {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+  }
+
+  .printable button {
+    display: none;
+  }
+}
+
+nav .divider {
+  color: var(--text);
+}
+
+.card label.choice {
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.card .qty {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+
+  button {
+    min-width: 40px;
+  }
+}
+
+.thumb {
+  display: block;
+  width: 72px;
+  height: 72px;
+  object-fit: cover;
+  border-radius: 6px;
+}
+
 .stack {
   width: 100%;
   display: flex;

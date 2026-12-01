@@ -2,12 +2,16 @@ import { Module } from '@nestjs/common';
 import { createObserveModule } from '@nestjs/observe';
 import { AppController } from './app.controller.js';
 import { AppService } from './app.service.js';
+import { CommerceModule } from './commerce/commerce.module.js';
 import { DeliveryModule } from './delivery/delivery.module.js';
+import { EmailModule } from './email/email.module.js';
 import { MapsModule } from './maps/maps.module.js';
 import { NotificationsModule } from './notifications/notifications.module.js';
 import { PaymentsModule } from './payments/payments.module.js';
 import { ShippingModule } from './shipping/shipping.module.js';
+import { SmsModule } from './sms/sms.module.js';
 import { UploadsModule } from './uploads/uploads.module.js';
+import { WhatsappModule } from './whatsapp/whatsapp.module.js';
 
 export const { ObserveModule, ObserveInstrument } = createObserveModule();
 
@@ -27,6 +31,10 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     UploadsModule,
     MapsModule,
     DeliveryModule,
+    WhatsappModule,
+    SmsModule,
+    EmailModule,
+    CommerceModule,
   ],
   controllers: [AppController],
   providers: [AppService],

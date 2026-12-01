@@ -3,7 +3,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { RpcException } from '@nestjs/microservices';
 import { CashfreeService } from '../cashfree/cashfree.service.js';
 import { PaymentsRepository } from './payments.repository.js';
-import type { CreateOrder } from './payments.schemas.js';
+import type { AmountPayment, CreateOrder } from './payments.schemas.js';
 
 // The price lives on the server so the browser cannot change it.
 export const PRODUCT = {
@@ -25,13 +25,30 @@ export class PaymentsService {
     return PRODUCT;
   }
 
-  async createOrder(customer: CreateOrder) {
+  createOrder(customer: CreateOrder) {
+    return this.open(customer, PRODUCT.amount, '/');
+  }
+
+  /** A payment for the amount of a shop order or a service stage. */
+  createForAmount({ amountPaise, name, phone, returnPath }: AmountPayment) {
+    return this.open(
+      { name, email: '', phone: phone.slice(-10) },
+      amountPaise / 100,
+      returnPath,
+    );
+  }
+
+  private async open(
+    customer: CreateOrder,
+    amount: number,
+    returnPath: string,
+  ) {
     this.cashfree.assertConfigured();
 
     const orderId = `order_${randomUUID().replaceAll('-', '')}`;
     await this.orders.insert({
       orderId,
-      amount: PRODUCT.amount,
+      amount,
       currency: PRODUCT.currency,
       ...customer,
     });
@@ -42,16 +59,16 @@ export class PaymentsService {
     try {
       const order = await this.cashfree.createOrder({
         order_id: orderId,
-        order_amount: PRODUCT.amount,
+        order_amount: amount,
         order_currency: PRODUCT.currency,
         customer_details: {
           customer_id: `cust_${randomUUID().replaceAll('-', '')}`,
           customer_name: customer.name,
-          customer_email: customer.email,
+          customer_email: customer.email || undefined,
           customer_phone: customer.phone,
         },
         order_meta: {
-          return_url: `${frontendUrl}/?order_id=${orderId}`,
+          return_url: `${frontendUrl}${returnPath}?order_id=${orderId}`,
           notify_url: publicApiUrl
             ? `${publicApiUrl}/payments/webhook`
             : undefined,

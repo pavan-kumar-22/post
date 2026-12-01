@@ -1,0 +1,15 @@
+export const ORDER_STATUS = {
+  PENDING_PAYMENT: 'Waiting for payment',
+  PAID: 'Paid',
+  EXPIRED: 'Not paid in time',
+  CANCELLED: 'Cancelled',
+  REFUND_DUE: 'Refund due',
+  AWAITING_PAYMENT: 'Waiting for payment',
+  NEW: 'Waiting for the shop',
+  ACCEPTED: 'Accepted',
+  PACKED: 'Packed',
+  BOOKING: 'Booking delivery',
+  OUT_FOR_DELIVERY: 'Out for delivery',
+  DELIVERED: 'Delivered',
+  REJECTED: 'Rejected by the shop',
+}

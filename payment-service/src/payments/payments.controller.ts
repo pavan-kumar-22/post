@@ -1,6 +1,9 @@
 import { Controller } from '@nestjs/common';
 import { MessagePattern, Payload, RpcException } from '@nestjs/microservices';
-import { createOrderSchema } from './payments.schemas.js';
+import {
+  amountPaymentSchema,
+  createOrderSchema,
+} from './payments.schemas.js';
 import { PaymentsService } from './payments.service.js';
 
 @Controller()
@@ -24,6 +27,18 @@ export class PaymentsController {
       });
     }
     return this.payments.createOrder(result.data);
+  }
+
+  @MessagePattern('payments.create-for-amount')
+  createForAmount(@Payload() payload: unknown) {
+    const result = amountPaymentSchema.safeParse(payload);
+    if (!result.success) {
+      throw new RpcException({
+        statusCode: 400,
+        message: 'Invalid payment request',
+      });
+    }
+    return this.payments.createForAmount(result.data);
   }
 
   @MessagePattern('payments.get-order')

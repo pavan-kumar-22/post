@@ -20,6 +20,9 @@ export const apps = [
   service('maps', 'maps-service', 'MAPS_SERVICE_PORT', 4005),
   service('delhivery', 'delhivery-service', 'DELHIVERY_SERVICE_PORT', 4006),
   service('uber', 'uber-service', 'UBER_SERVICE_PORT', 4007),
+  service('whatsapp', 'whatsapp-service', 'WHATSAPP_SERVICE_PORT', 4008),
+  service('sms', 'sms-service', 'SMS_SERVICE_PORT', 4009),
+  service('email', 'email-service', 'EMAIL_SERVICE_PORT', 4010),
   {
     name: 'web',
     folder: 'frontend',

@@ -1,0 +1,125 @@
+import { randomUUID } from 'node:crypto';
+import { Injectable } from '@nestjs/common';
+import { RpcException } from '@nestjs/microservices';
+import type { TemplateMessage, VerifyOtp } from './sms.schemas.js';
+import { TwoFactorClient } from './two-factor.client.js';
+
+export const TEST_OTP = '123456';
+const RESEND_AFTER_MS = 30_000;
+const OTP_LIFETIME_MS = 10 * 60_000;
+const MAX_ATTEMPTS = 5;
+
+interface Session {
+  expiresAt: number;
+  attempts: number;
+}
+
+@Injectable()
+export class SmsService {
+  // Kept in memory: pending codes are forgotten on restart.
+  private readonly sessions = new Map<string, Session>();
+  private readonly lastSent = new Map<string, number>();
+
+  constructor(private readonly provider: TwoFactorClient) {}
+
+  /** 2Factor is contacted only when this is set to exactly "live". */
+  getMode(): 'test' | 'live' {
+    return process.env.SMS_MODE === 'live' ? 'live' : 'test';
+  }
+
+  async sendOtp(phone: string) {
+    this.forgetOld();
+    if (this.lastSent.has(phone)) {
+      throw new RpcException({
+        statusCode: 429,
+        message: 'Wait 30 seconds before asking for another code',
+      });
+    }
+    // Claimed before sending, so two quick requests cannot both get through.
+    this.lastSent.set(phone, Date.now());
+
+    let sessionId: string;
+    try {
+      const template = process.env.TWOFACTOR_OTP_TEMPLATE;
+      const suffix = template ? `/${encodeURIComponent(template)}` : '';
+      sessionId =
+        this.getMode() === 'test'
+          ? `test-${randomUUID()}`
+          : await this.provider.call(
+              `SMS/${encodeURIComponent(phone)}/AUTOGEN${suffix}`,
+            );
+    } catch (error) {
+      this.lastSent.delete(phone);
+      throw error;
+    }
+    this.sessions.set(sessionId, {
+      expiresAt: Date.now() + OTP_LIFETIME_MS,
+      attempts: 0,
+    });
+    return {
+      sessionId,
+      ...(this.getMode() === 'test' && { testOtp: TEST_OTP }),
+    };
+  }
+
+  async verifyOtp({ sessionId, otp }: VerifyOtp) {
+    this.forgetOld();
+    const session = this.sessions.get(sessionId);
+    if (!session || session.attempts >= MAX_ATTEMPTS) {
+      throw new RpcException({
+        statusCode: 400,
+        message: 'This code has expired or had too many tries: send a new one',
+      });
+    }
+    session.attempts++;
+
+    if (this.getMode() === 'test') {
+      if (otp !== TEST_OTP) {
+        throw new RpcException({ statusCode: 400, message: 'Wrong code' });
+      }
+    } else {
+      // Throws unless 2Factor reports success.
+      const result = await this.provider.call(
+        `SMS/VERIFY/${encodeURIComponent(sessionId)}/${otp}`,
+      );
+      if (result !== 'OTP Matched') {
+        throw new RpcException({ statusCode: 400, message: result });
+      }
+    }
+    // A code works once.
+    this.sessions.delete(sessionId);
+    return { verified: true };
+  }
+
+  async sendMessage({ phone, templateName, variables }: TemplateMessage) {
+    if (this.getMode() === 'test') {
+      return { id: `test-${randomUUID()}` };
+    }
+    const sender = process.env.TWOFACTOR_SENDER_ID;
+    if (!sender) {
+      throw new RpcException({
+        statusCode: 503,
+        message: 'Set TWOFACTOR_SENDER_ID to send template messages',
+      });
+    }
+    const id = await this.provider.call('ADDON_SERVICES/SEND/TSMS', {
+      From: sender,
+      To: phone,
+      TemplateName: templateName,
+      ...Object.fromEntries(
+        variables.map((value, index) => [`VAR${index + 1}`, value]),
+      ),
+    });
+    return { id };
+  }
+
+  private forgetOld() {
+    const now = Date.now();
+    for (const [phone, sentAt] of this.lastSent) {
+      if (now - sentAt >= RESEND_AFTER_MS) this.lastSent.delete(phone);
+    }
+    for (const [id, session] of this.sessions) {
+      if (now >= session.expiresAt) this.sessions.delete(id);
+    }
+  }
+}

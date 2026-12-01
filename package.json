@@ -3,7 +3,7 @@
   "private": true,
   "scripts": {
     "dev": "node scripts/launch.mjs dev",
-    "dev:one": "concurrently --names payment,notify,shipping,storage,maps,delhivery,uber,backend,web --prefix-colors green,yellow,cyan,red,white,gray,greenBright,blue,magenta \"npm run start:dev --prefix payment-service\" \"npm run start:dev --prefix notification-service\" \"npm run start:dev --prefix shipping-service\" \"npm run start:dev --prefix storage-service\" \"npm run start:dev --prefix maps-service\" \"npm run start:dev --prefix delhivery-service\" \"npm run start:dev --prefix uber-service\" \"npm run start:dev --prefix backend\" \"npm run dev --prefix frontend\"",
+    "dev:one": "concurrently --names payment,notify,shipping,storage,maps,delhivery,uber,whatsapp,sms,email,backend,web --prefix-colors green,yellow,cyan,red,white,gray,greenBright,yellowBright,cyanBright,redBright,blue,magenta \"npm run start:dev --prefix payment-service\" \"npm run start:dev --prefix notification-service\" \"npm run start:dev --prefix shipping-service\" \"npm run start:dev --prefix storage-service\" \"npm run start:dev --prefix maps-service\" \"npm run start:dev --prefix delhivery-service\" \"npm run start:dev --prefix uber-service\" \"npm run start:dev --prefix whatsapp-service\" \"npm run start:dev --prefix sms-service\" \"npm run start:dev --prefix email-service\" \"npm run start:dev --prefix backend\" \"npm run dev --prefix frontend\"",
     "postinstall": "node scripts/launch.mjs install",
     "push": "node scripts/push.mjs"
   },

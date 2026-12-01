@@ -18,7 +18,7 @@ export interface CreateCashfreeOrder {
   customer_details: {
     customer_id: string;
     customer_name: string;
-    customer_email: string;
+    customer_email?: string;
     customer_phone: string;
   };
   order_meta: { return_url: string; notify_url?: string };

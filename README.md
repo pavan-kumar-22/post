@@ -9,6 +9,9 @@
 | `maps-service` | Google Maps microservice (TCP) | 4005 |
 | `delhivery-service` | Delhivery microservice (TCP) | 4006 |
 | `uber-service` | Uber Direct microservice (TCP) | 4007 |
+| `whatsapp-service` | WhatsApp Cloud API microservice (TCP) | 4008 |
+| `sms-service` | 2Factor SMS microservice (TCP) | 4009 |
+| `email-service` | Amazon SES email microservice (TCP) | 4010 |
 | `payment-service` | Cashfree and PostgreSQL microservice (TCP) | 4001 |
 | `notification-service` | Firebase Cloud Messaging microservice (TCP) | 4002 |
 
@@ -80,6 +83,52 @@ Test and production use the same Uber address, so the credentials decide whether
 delivery is real. Never put production credentials in `sandbox` mode. Confirm that
 Uber Direct's API is offered in your country before going further.
 
+## WhatsApp modes
+
+Page: `/whatsapp`. API: `GET /whatsapp/mode`, `POST /whatsapp/send`,
+`GET /whatsapp/messages`, `GET` and `POST /whatsapp/webhook`.
+
+`WHATSAPP_MODE` in `backend/.env`:
+
+- `test` (default): nothing is sent; replies are samples.
+- `live`: calls Meta. Meta's free test number works here.
+
+To try Meta's test number: create an app at developers.facebook.com, add WhatsApp,
+and on **API Setup** copy the phone number ID and access token (the temporary token
+expires quickly) and add your own number as a recipient. Set `WHATSAPP_MODE=live`,
+`WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_ACCESS_TOKEN` and `ADMIN_KEY`.
+Send the `hello_world` template first: plain text only works within 24 hours of the
+person's last message to you.
+
+To receive replies, give Meta the public https address
+`https://your-domain/whatsapp/webhook` with `WHATSAPP_VERIFY_TOKEN`, set
+`WHATSAPP_APP_SECRET`, and subscribe to the `messages` field. The message list is
+held in memory and cleared on restart.
+
+## SMS and email modes
+
+In live mode, the WhatsApp, SMS and email routes need the `x-admin-key` header
+equal to `ADMIN_KEY` (the pages ask for it).
+
+SMS (`/sms`, 2Factor.in), `SMS_MODE`:
+
+- `test` (default): nothing is sent; the code is `123456`.
+- `live`: needs `TWOFACTOR_API_KEY`. `TWOFACTOR_OTP_TEMPLATE` is optional; template
+  messages also need `TWOFACTOR_SENDER_ID` and a template approved in 2Factor (DLT).
+  A code expires after 10 minutes and allows 5 tries; resending waits 30 seconds.
+
+API: `GET /sms/mode`, `POST /sms/otp`, `POST /sms/otp/verify`, `POST /sms/send`.
+The 2Factor request formats follow third-party guides: confirm them with 2Factor.
+
+Email (`/email`, Amazon SES), `EMAIL_MODE`:
+
+- `test` (default): nothing is sent.
+- `live`: needs `SES_REGION`, a verified `SES_FROM_EMAIL`, the AWS keys and the
+  `ses:SendEmail` permission. While the SES account is in its sandbox, recipients must
+  be verified too; `success@simulator.amazonses.com` can be used for testing.
+
+API: `GET /email/mode`, `POST /email/send`.
+
 ## Image upload modes
 
 `S3_MODE` in `backend/.env`:
@@ -117,6 +166,101 @@ npm run push -- "your message"
 Commits and pushes this repository. `npm run push -- --dry-run` only lists the changes. It stops if a `.env` file or
 `node_modules` would be uploaded.
 
+## Shop and services platform
+
+The business logic is in `backend/src/commerce`; it calls the integration services.
+Tables are created in the `commerce` schema of `DATABASE_URL` on first use.
+
+Start: set `ADMIN_PHONE` in `backend/.env`, run `npm run dev`, then sign in with that
+number (`POST /auth/otp`, then `POST /auth/login`). Send the returned token as
+`Authorization: Bearer <token>`. Money fields are in paise.
+
+| Who | Routes |
+| --- | --- |
+| Anyone | `GET /categories`, `/shops`, `/products?shopId&q` |
+| Signed in | `GET /auth/me`, `POST /auth/logout` |
+| Customer, shop sales | `POST /checkout/options`, `POST /orders`, `GET /orders`, `GET /orders/:id` |
+| Customer, services | `POST /enquiries`, `GET /enquiries`, `GET /enquiries/:id`, `POST /enquiries/:id/approve`, `/reject`, `/pay` |
+| Shop owner | `GET /shop/summary`, `GET` and `POST /shop/products`, `PATCH /shop/products/:id`, `POST /shop/products/:id/stock`, `GET /shop/orders`, `POST /shop/orders/:id` with `{ action }` |
+| Field staff | `GET /staff/jobs`, `POST /staff/jobs/:id/measurements`, `/quote`, `/progress` |
+| Admin | `GET /admin/summary`, `POST /admin/categories`, `/admin/shops`, `GET` and `POST /admin/staff`, `GET /admin/enquiries`, `POST /admin/enquiries/:id/assign`, `/quote`, `/send-quote`, `/inspection` |
+
+### Carpentry, fencing and roofing sheets
+
+Web pages: `/services` (prices and feet calculator), `/my-jobs`, `/staff`, `/admin`.
+
+1. Admin signs in at `/admin` and fills the rate card: for each work type the unit,
+   selling price, material cost, labour cost, wastage and minimum units.
+2. Customers choose work on `/services`, enter feet and see the price, then request a
+   visit.
+3. Admin plans the visit; staff enter measurements and make the quote from the rate card.
+4. Admin sends it; the customer approves and pays; staff update progress and expenses.
+5. Admin sees expected and actual cost and profit for each job.
+
+| Measured by | Calculation |
+| --- | --- |
+| Square feet (roofing sheets, doors) | length x width x quantity x rate |
+| Running feet (fencing, railings) | length x quantity x rate |
+| Piece | quantity x rate |
+| Fixed | one amount |
+
+Cost = size x (material cost x (1 + wastage%) + labour cost). `SERVICE_GST_PERCENT`
+adds GST to quotes; GST is not counted as sales. API: `GET /service-items`,
+`POST /estimate`, `/admin/service-items`, `/admin/enquiries/:id/costing`, and
+`POST .../expenses`.
+
+#### Material list
+
+On `/admin`, open a work type and add its material rules, or load the roofing or
+fencing starter list and then set your own sizes and costs.
+
+| Rule | Quantity (before wastage) |
+| --- | --- |
+| Sheets | up(length / cover width) x up(width / sheet length) x quantity |
+| Pipe rows (purlins) | (up(width / spacing) + 1) x length x quantity, in feet |
+| Posts | (up(length / spacing) + 1) x amount per post x quantity |
+| Per measured unit | size x amount |
+| Per job | amount, once for each line |
+
+"up" means round up. Wastage is added and the result rounded up to whole units. For
+roofs, **length** runs along the side where sheets sit next to each other and
+**width** is the slope that the sheet length covers. A work type with a material list
+takes its expected cost from the list plus labour; the single "material cost" and its
+wastage are then ignored. The office sees quantities and cost; assigned staff see
+quantities only. A saved quote keeps its list, so save the quote again after changing
+rules.
+
+### Web pages by user
+
+| Page | Who | What |
+| --- | --- | --- |
+| `/shop` | Customer | Products, cart, delivery choice, payment |
+| `/orders` | Customer | Order status and tracking |
+| `/services`, `/my-jobs` | Customer | Feet calculator, requests, quotes, payments |
+| `/seller` | Shop owner | Summary, orders, products and stock |
+| `/staff` | Field staff | Jobs, measurements, quotes, progress, expenses |
+| `/admin` | Office | Jobs, rate card, materials, staff, categories, shops |
+
+Rules in this version:
+
+- Stock is held for 10 minutes while the customer pays. An order is paid only when the
+  payment service confirms it. A payment that arrives after the stock is gone is marked
+  `REFUND_DUE`.
+- Shop order steps: accept (or reject), pack, dispatch (books the chosen courier),
+  deliver. Pickup orders go from pack to deliver.
+- Commission: the shop's rate, otherwise the category's, fixed at delivery.
+- Services: assign, measure, quote, office sends it, customer approves, pays the
+  advance (`ADVANCE_PERCENT`), progress, inspection, final payment.
+- Shop delivery costs Rs 20, plus Rs 8 per km after 2 km, up to 10 km.
+
+Not included yet: POS counter billing, dealer leads, refunds to the customer, payouts
+to shops, GST invoices, notifications and contract signing. Refunds and payouts are
+recorded in the ledger and must be paid by hand.
+
+With `SMS_MODE=test` the sign-in code is `123456`, so anyone can sign in as any
+number. Use it only on your own computer. Production refuses sign-in unless
+`SMS_MODE=live`.
+
 ## API
 
 | Method | Path | Purpose |
@@ -141,6 +285,6 @@ Commits and pushes this repository. `npm run push -- --dry-run` only lists the c
 
 - Add sign-in to `/notifications/send` and rate limiting to the public routes.
 - Add sign-in to `POST /shipping/orders` and `POST /uploads`.
-- Keep ports 4001 to 4007 private.
+- Keep ports 4001 to 4010 private.
 - Set `CASHFREE_ENV=production`, an https `FRONTEND_URL` and `PUBLIC_API_URL`.
 - Serve the frontend so that `/api/*` is forwarded to the backend (the Vite proxy is for development only).
