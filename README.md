@@ -3,17 +3,20 @@
 | Folder | What it is | Port |
 | --- | --- | --- |
 | `frontend` | React pages: `/` (Cashfree checkout), `/notifications`, `/shipping`, `/upload`, `/maps` | 5180 |
+| `ecomService` | Customer website (yours to build) | 5181 |
+| `serviceperson` | Field staff website (yours to build) | 5182 |
+| `shopowner` | Shop owner website (yours to build) | 5183 |
 | `backend` | HTTP API gateway | 3000 |
-| `shipping-service` | Shiprocket microservice (TCP) | 4003 |
-| `storage-service` | AWS S3 image upload microservice (TCP) | 4004 |
-| `maps-service` | Google Maps microservice (TCP) | 4005 |
-| `delhivery-service` | Delhivery microservice (TCP) | 4006 |
-| `uber-service` | Uber Direct microservice (TCP) | 4007 |
-| `whatsapp-service` | WhatsApp Cloud API microservice (TCP) | 4008 |
-| `sms-service` | 2Factor SMS microservice (TCP) | 4009 |
-| `email-service` | Amazon SES email microservice (TCP) | 4010 |
-| `payment-service` | Cashfree and PostgreSQL microservice (TCP) | 4001 |
-| `notification-service` | Firebase Cloud Messaging microservice (TCP) | 4002 |
+| `microservices/shipping-service` | Shiprocket microservice (TCP) | 4003 |
+| `microservices/storage-service` | AWS S3 image upload microservice (TCP) | 4004 |
+| `microservices/maps-service` | Google Maps microservice (TCP) | 4005 |
+| `microservices/delhivery-service` | Delhivery microservice (TCP) | 4006 |
+| `microservices/uber-service` | Uber Direct microservice (TCP) | 4007 |
+| `microservices/whatsapp-service` | WhatsApp Cloud API microservice (TCP) | 4008 |
+| `microservices/sms-service` | 2Factor SMS microservice (TCP) | 4009 |
+| `microservices/email-service` | Amazon SES email microservice (TCP) | 4010 |
+| `microservices/payment-service` | Cashfree and PostgreSQL microservice (TCP) | 4001 |
+| `microservices/notification-service` | Firebase Cloud Messaging microservice (TCP) | 4002 |
 
 ## Setup
 
@@ -27,6 +30,11 @@
 3. Put the `VITE_FIREBASE_*_TEST` web settings in `frontend/.env`.
 
 ## Run
+
+Windows Terminal opens two tabs: one with the backend and the four websites, one with
+the services. In `ecomService`, `serviceperson` and `shopowner`, call the backend as
+`/api/...`; the dev server forwards it. Payment pages return to `FRONTEND_URL`, which
+locally is the `frontend` app.
 
 From this folder:
 
@@ -133,7 +141,7 @@ API: `GET /email/mode`, `POST /email/send`.
 
 `S3_MODE` in `backend/.env`:
 
-- `test` (default): images are saved in `storage-service/uploads/`. AWS is not contacted
+- `test` (default): images are saved in `microservices/storage-service/uploads/`. AWS is not contacted
   and no keys are needed.
 - `live`: images go to the private bucket `AWS_S3_BUCKET`, and the preview uses a link
   that expires after one hour. The access key needs `s3:PutObject` and `s3:GetObject`

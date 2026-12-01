@@ -85,9 +85,8 @@ function hasWindowsTerminal() {
   return spawnSync('where', ['wt.exe']).status === 0;
 }
 
-/** Windows Terminal commands that lay the apps out in columns of two. */
-function terminalArguments(pane) {
-  const panes = apps.map(pane);
+/** Splits one terminal tab into equal columns of two panes. */
+function tabArguments(panes) {
   const columns = Math.ceil(panes.length / 2);
   const split = (direction, size, target) => [
     ';',
@@ -97,7 +96,7 @@ function terminalArguments(pane) {
     size.toFixed(3),
     ...target,
   ];
-  const args = ['--window', 'new', '--maximized', 'new-tab', ...panes[0]];
+  const args = ['new-tab', ...panes[0]];
   // Equal columns: each split takes what the remaining columns need.
   for (let i = 1; i < columns; i++) {
     const remaining = columns - i;
@@ -110,6 +109,16 @@ function terminalArguments(pane) {
     if (column > 0) args.push(';', 'move-focus', 'left');
   }
   return args;
+}
+
+/** Windows Terminal commands: one new window with a tab for each group. */
+function terminalArguments(pane) {
+  const groups = [...new Set(apps.map((app) => app.group))];
+  const tabs = groups.flatMap((group, index) => [
+    ...(index ? [';'] : []),
+    ...tabArguments(apps.filter((app) => app.group === group).map(pane)),
+  ]);
+  return ['--window', 'new', '--maximized', ...tabs, ';', 'focus-tab', '-t', '0'];
 }
 
 const ports = task === 'dev' ? await choosePorts() : {};
@@ -147,7 +156,10 @@ if (dryRun) {
 ) {
   console.log(`Opened a split window to ${task} all apps.`);
   if (task === 'dev') {
-    console.log(`Open http://localhost:${ports.web.WEB_PORT}`);
+    for (const app of apps.filter((item) => item.website)) {
+      const url = `http://localhost:${ports[app.name][app.portName]}`;
+      console.log(`${app.name.padEnd(6)} ${url}  (${app.folder})`);
+    }
   }
 } else if (task === 'install') {
   // No split window: install one after another here.
