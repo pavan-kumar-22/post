@@ -10,6 +10,12 @@ import { ConfigService } from '../commerce/config.service.js';
 import { DatabaseService } from '../commerce/database.service.js';
 import type { SavedQuote } from '../commerce/services.service.js';
 import { callService } from '../rpc.js';
+import {
+  counterReceipt,
+  orderInvoice,
+  serviceDocument,
+  settlementStatement,
+} from './documents.js';
 import { PDF_SERVICE } from './pdf.constants.js';
 
 interface PdfReply {
@@ -80,37 +86,25 @@ export class PdfGatewayService {
     );
     const cfg = await this.config.get();
     const deliveryPaise = Number(delivery?.delivery ?? 0);
-    const subtotalPaise = order.total_paise - order.tax_paise - deliveryPaise;
 
-    return this.renderRaw({
-      type: 'INVOICE',
-      documentNo: `ORD-${order.id.slice(0, 8).toUpperCase()}`,
-      issuedAt: new Date(order.created_at).toISOString().slice(0, 10),
-      brandName: cfg.appName,
-      brandSubtitle: 'Local Commerce & Home Services',
-      customer: {
-        name: order.address.name,
-        phone: order.address.phone,
-        address: `${order.address.street}, ${order.address.city}, ${order.address.state} - ${order.address.pincode}`,
-      },
-      lines: items.map((i) => ({
-        title: i.name,
-        subtitle: `Sold by ${i.shop_name}`,
-        hsn: i.hsn_code || undefined,
-        qty: i.qty,
-        unit: 'pcs',
-        ratePaise: Number(i.unit_price_paise),
-        taxPaise: Number(i.tax_paise),
-        totalPaise: Number(i.unit_price_paise) * i.qty,
-      })),
-      summary: {
-        subtotalPaise,
+    return this.renderRaw(
+      orderInvoice(cfg, {
+        number: `ORD-${order.id.slice(0, 8).toUpperCase()}`,
+        date: order.created_at,
+        status: order.status,
+        customer: order.address,
+        lines: items.map((i) => ({
+          name: i.name,
+          shop: i.shop_name,
+          qty: String(i.qty),
+          ratePaise: i.unit_price_paise,
+          amountPaise: i.unit_price_paise * i.qty,
+        })),
+        taxPaise: order.tax_paise,
         deliveryPaise,
-        gstPaise: order.tax_paise,
         totalPaise: order.total_paise,
-      },
-      meta: { status: order.status },
-    });
+      }),
+    );
   }
 
   async posReceipt(user: User, billId: string) {
@@ -151,40 +145,33 @@ export class PdfGatewayService {
       'SELECT name, qty, unit_price_paise, tax_paise FROM ~.pos_bill_items WHERE bill_id = $1',
       [billId],
     );
-    const cfg = await this.config.get();
 
-    return this.renderRaw({
-      type: 'POS_RECEIPT',
-      documentNo: bill.bill_no,
-      issuedAt: new Date(bill.billed_at)
-        .toISOString()
-        .slice(0, 16)
-        .replace('T', ' '),
-      brandName: cfg.appName,
-      seller: {
-        name: bill.shop_name,
-        phone: bill.shop_phone,
-        address: `${bill.street}, ${bill.city} - ${bill.pincode}`,
-      },
-      customer: {
-        name: bill.customer_name || 'Walk-in',
-        phone: bill.customer_phone || undefined,
-      },
-      lines: items.map((i) => ({
-        title: i.name,
-        qty: i.qty,
-        unit: 'pcs',
-        ratePaise: Number(i.unit_price_paise),
-        taxPaise: Number(i.tax_paise),
-        totalPaise: Number(i.unit_price_paise) * i.qty,
-      })),
-      summary: {
-        subtotalPaise: Number(bill.subtotal_paise),
-        gstPaise: Number(bill.tax_paise),
-        totalPaise: Number(bill.total_paise),
-      },
-      meta: { paymentMode: bill.payment_mode },
-    });
+    return this.renderRaw(
+      counterReceipt({
+        number: bill.bill_no,
+        date: bill.billed_at,
+        paymentMode: bill.payment_mode,
+        shop: {
+          name: bill.shop_name,
+          phone: bill.shop_phone,
+          street: bill.street,
+          city: bill.city,
+          pincode: bill.pincode,
+        },
+        customer: {
+          name: bill.customer_name || 'Walk-in',
+          phone: bill.customer_phone,
+        },
+        lines: items.map((i) => ({
+          name: i.name,
+          qty: String(i.qty),
+          ratePaise: i.unit_price_paise,
+          amountPaise: i.unit_price_paise * i.qty,
+        })),
+        taxPaise: bill.tax_paise,
+        totalPaise: bill.total_paise,
+      }),
+    );
   }
 
   async serviceDocument(
@@ -245,44 +232,29 @@ export class PdfGatewayService {
     const totalPaise = Number(enq.total_paise ?? enq.quote.totalPaise);
     const paidPaise = Number(paid?.total ?? 0);
 
-    return this.renderRaw({
-      type: mode === 'CONTRACT' ? 'SERVICE_CONTRACT' : 'SERVICE_QUOTE',
-      documentNo: `${mode === 'CONTRACT' ? 'CTR' : 'QT'}-${enq.id.slice(0, 8).toUpperCase()}-V${enq.quote_version || 1}`,
-      issuedAt: new Date(enq.signed_at || enq.created_at)
-        .toISOString()
-        .slice(0, 10),
-      brandName: cfg.appName,
-      brandSubtitle: `${enq.category} Service`,
-      customer: {
-        name: enq.address.name,
-        phone: enq.address.phone,
-        address: `${enq.address.street}, ${enq.address.city}, ${enq.address.state} - ${enq.address.pincode}`,
-      },
-      lines: enq.quote.lines.map((l) => ({
-        title: l.description,
-        subtitle: l.lengthFt
-          ? `${l.lengthFt} ft${l.widthFt ? ` x ${l.widthFt} ft` : ''}`
-          : undefined,
-        qty: l.units,
-        unit: l.unit.toLowerCase(),
-        ratePaise: Number(l.ratePaise),
-        taxPaise: 0,
-        totalPaise: Number(l.amountPaise),
-      })),
-      summary: {
-        subtotalPaise: Number(enq.quote.subtotalPaise),
-        gstPaise: Number(enq.quote.gstPaise),
+    return this.renderRaw(
+      serviceDocument(cfg, {
+        kind: mode,
+        number: `${mode === 'CONTRACT' ? 'CTR' : 'QT'}-${enq.id.slice(0, 8).toUpperCase()}-V${enq.quote_version || 1}`,
+        date: enq.signed_at || enq.created_at,
+        category: enq.category,
+        customer: enq.address,
+        lines: enq.quote.lines.map((l) => ({
+          name: l.lengthFt
+            ? `${l.description}\n${l.lengthFt} ft${l.widthFt ? ` x ${l.widthFt} ft` : ''} x ${l.qty}`
+            : l.description,
+          qty: `${l.units} ${l.unit === 'CUSTOM' ? '' : l.unit.toLowerCase()}`.trim(),
+          ratePaise: l.ratePaise,
+          amountPaise: l.amountPaise,
+        })),
+        subtotalPaise: enq.quote.subtotalPaise,
+        gstPaise: enq.quote.gstPaise,
         totalPaise,
-        advancePaidPaise: paidPaise,
-        balanceDuePaise: Math.max(0, totalPaise - paidPaise),
-      },
-      meta: {
-        status: enq.status,
-        otpVerified: enq.contract?.otpVerified,
+        paidPaise,
+        terms: enq.contract?.terms ?? [],
         signedAt: enq.contract?.signedAt?.slice(0, 10),
-        terms: enq.contract?.terms,
-      },
-    });
+      }),
+    );
   }
 
   async settlementStatement(user: User, settlementId: string) {
@@ -311,35 +283,19 @@ export class PdfGatewayService {
       if (!owns) throw new ForbiddenException('Access denied');
     }
     const cfg = await this.config.get();
-    return this.renderRaw({
-      type: 'SETTLEMENT_STATEMENT',
-      documentNo: `STL-${row.id.slice(0, 8).toUpperCase()}`,
-      issuedAt: new Date(row.created_at).toISOString().slice(0, 10),
-      brandName: cfg.appName,
-      brandSubtitle: 'Partner Settlement Statement',
-      customer: {
-        name: `${row.party_name} (${row.party_type})`,
-      },
-      lines: [
-        {
-          title: `${row.party_type} Settlement Payout`,
-          subtitle: row.payout_ref
-            ? `Payout Ref: ${row.payout_ref}`
-            : 'Pending transfer',
-          qty: 1,
-          unit: 'batch',
-          ratePaise: Number(row.gross_paise),
-          taxPaise: 0,
-          totalPaise: Number(row.gross_paise),
-        },
-      ],
-      summary: {
-        subtotalPaise: Number(row.gross_paise),
-        commissionPaise: Number(row.commission_paise),
-        refundsPaise: Number(row.refunds_paise),
-        totalPaise: Number(row.net_payable_paise),
-      },
-      meta: { status: row.status },
-    });
+    return this.renderRaw(
+      settlementStatement(cfg, {
+        number: `STL-${row.id.slice(0, 8).toUpperCase()}`,
+        date: row.created_at,
+        partyName: row.party_name,
+        partyType: row.party_type,
+        status: row.status,
+        payoutRef: row.payout_ref,
+        grossPaise: row.gross_paise,
+        commissionPaise: row.commission_paise,
+        refundsPaise: row.refunds_paise,
+        netPaise: row.net_payable_paise,
+      }),
+    );
   }
 }

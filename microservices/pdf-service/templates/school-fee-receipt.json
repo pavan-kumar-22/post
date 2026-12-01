@@ -1,0 +1,40 @@
+{
+  "filename": "fee-receipt-{{receiptNo}}",
+  "paper": "A5",
+  "theme": { "color": "#0f766e" },
+  "blocks": [
+    {
+      "type": "header",
+      "company": "{{school.name}}",
+      "details": ["{{school.address}}"],
+      "title": "ఫీజు రసీదు"
+    },
+    {
+      "type": "fields",
+      "columns": 2,
+      "items": [
+        { "label": "రసీదు సంఖ్య / Receipt no", "value": "{{receiptNo}}" },
+        { "label": "తేదీ / Date", "value": "{{date}}", "format": "date" },
+        { "label": "విద్యార్థి / Student", "value": "{{student.name}}" },
+        { "label": "తరగతి / Class", "value": "{{student.class}}" }
+      ]
+    },
+    {
+      "type": "table",
+      "columns": [
+        { "key": "head", "label": "వివరం / Fee" },
+        { "key": "amount", "label": "మొత్తం / Amount", "align": "right", "format": "money" }
+      ],
+      "rows": "{{items}}"
+    },
+    {
+      "type": "totals",
+      "items": [
+        { "label": "మొత్తం / Total", "value": "{{total}}", "format": "money", "strong": true }
+      ]
+    },
+    { "type": "qr", "value": "{{verifyUrl}}", "size": 80, "caption": "ధృవీకరణ / Verify" },
+    { "type": "signature", "label": "Authorised signature" }
+  ],
+  "footer": { "text": "ధన్యవాదాలు. Thank you.", "pageNumbers": true }
+}

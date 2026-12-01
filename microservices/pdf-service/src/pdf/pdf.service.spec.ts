@@ -1,72 +1,103 @@
+import { runs } from './engine/text.js';
+import { fill } from './engine/templates.js';
+import { formatValue } from './engine/format.js';
 import { PdfService } from './pdf.service.js';
 
-describe('PdfService', () => {
-  const service = new PdfService();
+const service = new PdfService();
+const place = { locale: 'en-IN', currency: 'INR', timeZone: 'Asia/Kolkata' };
 
-  it('reports health', () => {
-    expect(service.health()).toEqual({ ok: true, service: 'pdf-service' });
+const text = (value: string) => ({
+  blocks: [{ type: 'text', lines: [value] }],
+});
+
+describe('PDF engine', () => {
+  it('picks a font that has each character', () => {
+    const parts = runs('Roof రేకులు ₹500', 400);
+
+    expect(parts.map((part) => part.font)).toEqual([
+      'latin-400',
+      'telugu-400',
+      'latin-ext-400',
+      'latin-400',
+    ]);
+    expect(parts.map((part) => part.text).join('')).toBe('Roof రేకులు ₹500');
   });
 
-  it('generates a valid A4 tax invoice PDF', async () => {
-    const result = await service.generate({
-      type: 'INVOICE',
-      documentNo: 'INV-2026-001',
-      issuedAt: '2026-12-01',
-      brandName: 'Nirman Bazaar',
-      customer: { name: 'Ramesh', phone: '+919876543210' },
-      lines: [
-        {
-          title: 'Roofing Screws Box',
-          qty: 2,
-          unit: 'box',
-          ratePaise: 50000,
-          taxPaise: 18000,
-          totalPaise: 100000,
-        },
-      ],
-      summary: {
-        subtotalPaise: 100000,
-        deliveryPaise: 4500,
-        gstPaise: 18000,
-        commissionPaise: 0,
-        refundsPaise: 0,
-        advancePaidPaise: 0,
-        totalPaise: 122500,
-      },
-    });
-    expect(result.filename).toBe('invoice-INV-2026-001.pdf');
-    expect(result.contentType).toBe('application/pdf');
-    const decoded = Buffer.from(result.base64, 'base64');
-    expect(decoded.subarray(0, 5).toString('ascii')).toBe('%PDF-');
+  it('formats rupees from paise and dates in India time', () => {
+    expect(formatValue(4_389_600, 'money', place)).toBe('₹43,896.00');
+    expect(formatValue('2026-12-01T20:00:00Z', 'date', place)).toContain('2 ');
   });
 
-  it('generates a POS receipt PDF', async () => {
+  it('fills a saved template, keeping numbers and rows as they are', () => {
+    const rows = [{ amount: 100 }];
+
+    expect(
+      fill({ a: '{{n}}', b: 'No {{n}}', rows: '{{items}}' }, {
+        n: 7,
+        items: rows,
+      }),
+    ).toEqual({ a: 7, b: 'No 7', rows });
+    expect(fill('{{constructor.name}}', {})).toBe('');
+  });
+
+  it('draws a template from another kind of application', async () => {
     const result = await service.generate({
-      type: 'POS_RECEIPT',
-      documentNo: 'POS-1001',
-      issuedAt: '2026-12-01 10:00',
-      brandName: 'Sri Sai Hardware',
-      customer: { name: 'Walk-in' },
-      lines: [
+      template: 'school-fee-receipt',
+      data: {
+        receiptNo: 'F-12',
+        date: '2026-12-01',
+        school: { name: 'Sample School', address: 'Guntur' },
+        student: { name: 'రవి కుమార్', class: '7' },
+        items: [{ head: 'Term fee', amount: 1_200_000 }],
+        total: 1_200_000,
+        verifyUrl: 'https://example.com/r/12',
+      },
+    });
+
+    expect(result.filename).toBe('fee-receipt-F-12.pdf');
+    expect(
+      Buffer.from(result.base64, 'base64').subarray(0, 4).toString(),
+    ).toBe('%PDF');
+    expect(result.pages).toBe(1);
+  });
+
+  it('continues long tables on new pages', async () => {
+    const result = await service.generate({
+      blocks: [
         {
-          title: 'Hinge 4in',
-          qty: 3,
-          ratePaise: 15000,
-          taxPaise: 0,
-          totalPaise: 45000,
+          type: 'table',
+          columns: [{ key: 'name', label: 'Name' }],
+          rows: Array.from({ length: 120 }, (_, i) => ({ name: `Row ${i}` })),
         },
       ],
-      summary: {
-        subtotalPaise: 45000,
-        deliveryPaise: 0,
-        gstPaise: 0,
-        commissionPaise: 0,
-        refundsPaise: 0,
-        advancePaidPaise: 0,
-        totalPaise: 45000,
-      },
-      meta: { paymentMode: 'UPI' },
     });
-    expect(Buffer.from(result.base64, 'base64').subarray(0, 5).toString('ascii')).toBe('%PDF-');
+
+    expect(result.pages).toBeGreaterThan(2);
+  });
+
+  it('makes a receipt as long as its content', async () => {
+    const short = await service.generate({ ...text('Hi'), paper: '58mm' });
+    const long = await service.generate({
+      ...text('A long line '.repeat(60)),
+      paper: '58mm',
+    });
+
+    expect(short.pages).toBe(1);
+    expect(long.size).toBeGreaterThan(short.size);
+  });
+
+  it('refuses images from hosts that are not listed', async () => {
+    await expect(
+      service.generate({
+        blocks: [{ type: 'image', src: 'https://evil.example/a.png' }],
+      }),
+    ).rejects.toThrow();
+  });
+
+  it('refuses a request without blocks', async () => {
+    await expect(service.generate({ blocks: [] })).rejects.toThrow();
+    await expect(
+      service.generate({ template: '../x', data: {} }),
+    ).rejects.toThrow();
   });
 });

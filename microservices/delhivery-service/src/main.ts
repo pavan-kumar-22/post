@@ -3,6 +3,7 @@ import { NestFactory } from '@nestjs/core';
 import { Transport } from '@nestjs/microservices';
 import type { MicroserviceOptions } from '@nestjs/microservices';
 import { AppModule } from './app.module.js';
+import { startHttpBridge } from './http-bridge.js';
 
 async function bootstrap() {
   // TCP traffic is unauthenticated: keep this port private.
@@ -14,6 +15,7 @@ async function bootstrap() {
   );
   app.enableShutdownHooks();
   await app.listen();
+  startHttpBridge('delhivery-service', 'DELHIVERY_SERVICE', { host, port });
   console.log(`Delhivery service listening on tcp://${host}:${port}`);
 }
 await bootstrap();
