@@ -95,7 +95,10 @@ export default function Whatsapp() {
         </label>
         <label>
           Message type
-          <select value={type} onChange={(event) => setType(event.target.value)}>
+          <select
+            value={type}
+            onChange={(event) => setType(event.target.value)}
+          >
             <option value="text">Text</option>
             <option value="template">Template</option>
             <option value="image">Image</option>

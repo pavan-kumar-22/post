@@ -1,4 +1,4 @@
-import { price, units, withGst } from './pricing.js';
+import { priceJob, units, withGst } from './pricing.js';
 
 const sheet = {
   ratePaise: 12_000,
@@ -7,6 +7,9 @@ const sheet = {
   wastagePct: 10,
   minUnits: 100,
 };
+
+const listPrice = (units: number) =>
+  priceJob(sheet, { method: 'RATE', marginBps: 0, transportPaise: 0 }, units);
 
 describe('feet-based pricing', () => {
   it('measures roofing in square feet and fencing in running feet', () => {
@@ -23,7 +26,7 @@ describe('feet-based pricing', () => {
 
   it('gives the price, and the cost with wastage on material only', () => {
     // 300 sq ft: sells at 120; costs 70 material + 10% waste, and 15 labour.
-    expect(price(sheet, 300)).toEqual({
+    expect(listPrice(300)).toEqual({
       units: 300,
       amountPaise: 3_600_000,
       costPaise: 2_760_000,
@@ -31,7 +34,7 @@ describe('feet-based pricing', () => {
   });
 
   it('charges the minimum for a small job but counts only its real cost', () => {
-    expect(price(sheet, 40)).toEqual({
+    expect(listPrice(40)).toEqual({
       units: 100,
       amountPaise: 1_200_000,
       costPaise: 368_000,

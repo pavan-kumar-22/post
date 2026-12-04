@@ -12,16 +12,12 @@ export default function Calculator({ category, custom, onChange }) {
   const [lines, setLines] = useState([])
   const [result, setResult] = useState(null)
 
-  const shown = items?.filter(
-    (item) => !category || item.category === category,
-  )
+  const shown = items?.filter((item) => !category || item.category === category)
   const item = shown?.find((entry) => entry.id === itemId) ?? shown?.[0]
 
   async function update(next) {
     // Priced by the server, so the screen and the quote always agree.
-    const priced = next.length
-      ? await call('/estimate', { lines: next })
-      : null
+    const priced = next.length ? await call('/estimate', { lines: next }) : null
     setLines(next)
     setResult(priced)
     onChange?.(next, priced)
@@ -37,17 +33,21 @@ export default function Calculator({ category, custom, onChange }) {
         <Form
           key={item.id}
           button="Add to estimate"
-          run={(v) =>
-            update([
+          run={(v) => {
+            const brought = (item.customerOptions ?? [])
+              .filter((_, i) => v[`bring-${i}`])
+              .map((option) => option.name)
+            return update([
               ...lines,
               {
                 serviceItemId: item.id,
                 ...(v.length && { lengthFt: Number(v.length) }),
                 ...(v.width && { widthFt: Number(v.width) }),
                 qty: Number(v.qty || 1),
+                ...(brought.length && { customerMaterials: brought }),
               },
             ])
-          }
+          }}
         >
           <label>
             Work
@@ -57,8 +57,11 @@ export default function Calculator({ category, custom, onChange }) {
             >
               {shown.map((entry) => (
                 <option value={entry.id} key={entry.id}>
-                  {entry.name} {entry.nameTe} — {rupees(entry.ratePaise)}{' '}
-                  {UNITS[entry.unit]}
+                  {entry.name} {entry.nameTe}
+                  {entry.jobType === 'REPAIR' && ' (repair)'} —{' '}
+                  {entry.priceMethod === 'COST_PLUS'
+                    ? 'price from your sizes'
+                    : `${rupees(entry.ratePaise)} ${UNITS[entry.unit]}`}
                 </option>
               ))}
             </select>
@@ -79,7 +82,15 @@ export default function Calculator({ category, custom, onChange }) {
               defaultValue="1"
             />
           )}
-          {item.minUnits > 0 && <p>Minimum charge: {item.minUnits} units</p>}
+          {item.customerOptions?.map((option, i) => (
+            <label key={option.name}>
+              <input type="checkbox" name={`bring-${i}`} /> I will bring:{' '}
+              {option.name} {option.nameTe}
+            </label>
+          ))}
+          {item.priceMethod !== 'COST_PLUS' && item.minUnits > 0 && (
+            <p>Minimum charge: {item.minUnits} units</p>
+          )}
         </Form>
       )}
       {custom && (
@@ -92,6 +103,7 @@ export default function Calculator({ category, custom, onChange }) {
                 description: v.description,
                 qty: 1,
                 ratePaise: toPaise(v.amount),
+                ...(v.cost !== '' && { costPaise: toPaise(v.cost) }),
               },
             ])
           }
@@ -100,7 +112,19 @@ export default function Calculator({ category, custom, onChange }) {
             label="Other charge (transport, fittings)"
             name="description"
           />
-          <Field label="Amount (Rs)" name="amount" {...number} min="1" />
+          <Field
+            label="Amount charged (Rs)"
+            name="amount"
+            {...number}
+            min="1"
+          />
+          <Field
+            label="What it costs us (Rs, leave empty if the same)"
+            name="cost"
+            {...number}
+            min="0"
+            required={false}
+          />
         </Form>
       )}
       {result && (

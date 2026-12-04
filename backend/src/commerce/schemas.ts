@@ -11,7 +11,10 @@ const photoUrl = z
   .min(1)
   .max(2_000_000)
   .refine(
-    (value) => value.startsWith('https://') || value.startsWith('data:image/'),
+    (value) =>
+      value.startsWith('https://') ||
+      value.startsWith('data:image/') ||
+      /^\/files\/uploads\/[0-9a-f-]{36}\.(jpg|png|gif|webp)$/.test(value),
     'Enter an https image URL or uploaded image',
   );
 
@@ -235,6 +238,8 @@ const quoteLine = z.union([
     lengthFt: feet.optional(),
     widthFt: feet.optional(),
     qty: z.number().int().min(1).max(10_000),
+    /** Names of materials the customer will bring. */
+    customerMaterials: z.array(text).max(30).optional(),
   }),
   z.strictObject({
     description: text,
@@ -246,10 +251,41 @@ const quoteLine = z.union([
 export type QuoteLine = z.infer<typeof quoteLine>;
 const quoteLines = z.array(quoteLine).min(1).max(50);
 
+/** Where the work is. A map position is useful but not needed. */
+const siteAddress = address.extend({
+  state: z.string().trim().max(100).default(''),
+  lat: z.number().min(-90).max(90).optional(),
+  lng: z.number().min(-180).max(180).optional(),
+});
+
+const short = z.string().trim().max(190).optional();
+const measure = z.number().positive().max(100_000).optional();
+
+/** What the customer asked for, in their own words and sizes. */
+const requestDetails = z.object({
+  workType: short,
+  jobType: z.enum(['NEW', 'REPAIR']).default('NEW'),
+  material: short,
+  design: short,
+  finish: short,
+  length: measure,
+  width: measure,
+  height: measure,
+  unit: z.enum(['FEET', 'INCHES', 'METRES', 'SQFT']).default('FEET'),
+  quantity: measure,
+  email: z.union([z.literal(''), z.email().max(190)]).optional(),
+  preferredVisitAt: z.iso.datetime({ offset: true }).optional(),
+});
+
 export const newEnquiry = z.object({
   category: serviceCategory,
   description: longText.min(5),
-  address,
+  address: siteAddress,
+  details: requestDetails.optional(),
+  photos: z
+    .array(z.object({ kind: z.enum(['SITE', 'REFERENCE']), url: photoUrl }))
+    .max(10)
+    .default([]),
   /** Sizes tried in the calculator, kept for the site visit. */
   estimate: quoteLines.optional(),
 });
@@ -287,12 +323,49 @@ export const signContract = z.object({
 });
 export type SignContract = z.infer<typeof signContract>;
 
+export const workOrder = z
+  .object({
+    supervisorId: id.optional(),
+    /** Names of the people who do the work. */
+    crew: z.array(text.max(60)).max(20).default([]),
+    startOn: z.iso.date(),
+    expectedOn: z.iso.date(),
+  })
+  .refine((order) => order.expectedOn >= order.startOn, {
+    message: 'The finish date cannot be before the start date',
+    path: ['expectedOn'],
+  });
+export type WorkOrder = z.infer<typeof workOrder>;
+
+export const hold = z
+  .object({ hold: z.boolean(), reason: z.string().trim().max(300).default('') })
+  .refine((body) => !body.hold || body.reason.length >= 3, {
+    message: 'Say why the work is on hold',
+    path: ['reason'],
+  });
+export type Hold = z.infer<typeof hold>;
+
+export const reportRange = z.object({
+  from: z.iso.date().optional(),
+  to: z.iso.date().optional(),
+});
+export type ReportRange = z.infer<typeof reportRange>;
+
+export const manualPayment = z.object({
+  method: z.enum(['CASH', 'UPI', 'BANK', 'CHEQUE']),
+  reference: text,
+  /** What was received: must match what is due, to avoid a wrong entry. */
+  amountPaise: paise,
+});
+export type ManualPayment = z.infer<typeof manualPayment>;
+
 export const milestonesSetup = z.object({
   milestones: z
     .array(
       z.object({
         title: text,
         percent: z.number().int().min(1).max(100),
+        dueOn: z.enum(['PROGRESS', 'START', 'COMPLETION']).default('PROGRESS'),
       }),
     )
     .min(1)
@@ -325,18 +398,95 @@ const feetSize = z.number().positive().max(10_000);
 export const materialRule = z
   .object({
     name: text,
+    nameTe: z.string().trim().max(190).default(''),
     unit: z.string().trim().min(1).max(20),
-    basis: z.enum(['PER_UNIT', 'SHEETS', 'ROWS', 'POSTS', 'PER_JOB']),
-    value: feetSize,
+    basis: z.enum([
+      'PER_UNIT',
+      'SHEETS',
+      'ROWS',
+      'POSTS',
+      'PER_JOB',
+      'FORMULA',
+    ]),
+    value: feetSize.optional(),
     value2: feetSize.optional(),
+    formula: z.string().trim().min(1).max(200).optional(),
     wastagePct: z.number().min(0).max(100).default(0),
-    unitCostPaise: cost,
+    /** From the shared material list; its current price is then used. */
+    materialId: id.optional(),
+    unitCostPaise: cost.default(0),
+    customerCanSupply: z.boolean().default(false),
+  })
+  .refine((rule) => rule.basis === 'FORMULA' || rule.value !== undefined, {
+    message: 'Enter the size or amount',
+    path: ['value'],
+  })
+  .refine((rule) => rule.basis !== 'FORMULA' || rule.formula !== undefined, {
+    message: 'Enter the formula',
+    path: ['formula'],
   })
   .refine((rule) => rule.basis !== 'SHEETS' || rule.value2 !== undefined, {
     message: 'Enter the sheet length',
     path: ['value2'],
   });
-const materialRules = z.array(materialRule).max(30);
+const materialRules = z
+  .array(materialRule)
+  .max(30)
+  .refine(
+    (rules) => new Set(rules.map((rule) => rule.name)).size === rules.length,
+    'Give each material a different name',
+  );
+
+export const newMaterial = z.object({
+  name: text,
+  nameTe: z.string().trim().max(190).default(''),
+  unit: z.string().trim().min(1).max(20),
+  costPaise: cost,
+});
+export type NewMaterial = z.infer<typeof newMaterial>;
+
+export const materialChange = z.object({
+  nameTe: z.string().trim().max(190).optional(),
+  costPaise: cost.optional(),
+  active: z.boolean().optional(),
+});
+export type MaterialChange = z.infer<typeof materialChange>;
+
+/** Something to ask about a service, of the customer or at the site visit. */
+const question = z
+  .object({
+    key: z.string().regex(/^[a-z0-9_]{1,40}$/, 'Use small letters and _'),
+    label: text,
+    labelTe: z.string().trim().max(190).default(''),
+    type: z.enum(['TEXT', 'NUMBER', 'YES_NO', 'CHOICE', 'PHOTO']),
+    options: z.array(text).min(2).max(20).optional(),
+    required: z.boolean().default(false),
+    ask: z.enum(['CUSTOMER', 'STAFF']).default('CUSTOMER'),
+  })
+  .refine((q) => q.type !== 'CHOICE' || q.options !== undefined, {
+    message: 'Enter the choices',
+    path: ['options'],
+  });
+const questions = z
+  .array(question)
+  .max(20)
+  .refine(
+    (list) => new Set(list.map((q) => q.key)).size === list.length,
+    'Give each question a different key',
+  );
+
+const jobType = z.enum(['NEW', 'REPAIR']);
+const priceMethod = z.enum(['RATE', 'COST_PLUS']);
+const marginBps = z.number().int().min(0).max(100_000);
+/** Photos of a design: uploaded here, or an https address. */
+const images = z
+  .array(
+    z.union([
+      httpsUrl,
+      z.string().regex(/^\/files\/uploads\/[0-9a-f-]{36}\.(jpg|png|gif|webp)$/),
+    ]),
+  )
+  .max(6);
 
 export const serviceItem = z.object({
   category: serviceCategory,
@@ -344,7 +494,15 @@ export const serviceItem = z.object({
   nameTe: z.string().trim().max(190).default(''),
   description: longText.default(''),
   unit: z.enum(['SQFT', 'RFT', 'PIECE', 'FIXED']),
-  ratePaise: paise,
+  descriptionTe: longText.default(''),
+  jobType: jobType.default('NEW'),
+  priceMethod: priceMethod.default('RATE'),
+  /** Needed for RATE pricing; not used for COST_PLUS. */
+  ratePaise: cost.default(0),
+  marginBps: marginBps.default(0),
+  transportPaise: cost.default(0),
+  images: images.default([]),
+  questions: questions.default([]),
   materialCostPaise: cost,
   labourCostPaise: cost,
   wastagePct: z.number().min(0).max(100).default(0),
@@ -354,7 +512,17 @@ export const serviceItem = z.object({
 export type ServiceItem = z.infer<typeof serviceItem>;
 
 export const serviceItemChange = z.object({
-  ratePaise: paise.optional(),
+  name: text.optional(),
+  nameTe: z.string().trim().max(190).optional(),
+  description: longText.optional(),
+  descriptionTe: longText.optional(),
+  jobType: jobType.optional(),
+  priceMethod: priceMethod.optional(),
+  marginBps: marginBps.optional(),
+  transportPaise: cost.optional(),
+  images: images.optional(),
+  questions: questions.optional(),
+  ratePaise: cost.optional(),
   materialCostPaise: cost.optional(),
   labourCostPaise: cost.optional(),
   wastagePct: z.number().min(0).max(100).optional(),

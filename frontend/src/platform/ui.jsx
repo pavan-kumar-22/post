@@ -96,6 +96,15 @@ export function PriceList({ quote }) {
             {line.costPaise !== undefined && (
               <small> · our cost {rupees(line.costPaise)}</small>
             )}
+            {line.customerSupplies && (
+              <small>
+                <br />
+                You bring:{' '}
+                {line.customerSupplies
+                  .map((m) => `${m.name} ${m.qty} ${m.unit}`)
+                  .join(', ')}
+              </small>
+            )}
           </span>
           <strong>{rupees(line.amountPaise)}</strong>
         </p>

@@ -63,10 +63,10 @@ async function choosePorts() {
     console.log(`${app.name.padEnd(10)} port ${port}${moved}`);
   }
   settings.API_PORT = settings.PORT;
-  // Cashfree sends the buyer back to the web page, so follow its port locally.
+  // Cashfree sends the buyer back to the customer website; follow its port.
   const frontend = fileSettings.FRONTEND_URL;
   if (!frontend || new URL(frontend).hostname === 'localhost') {
-    settings.FRONTEND_URL = `http://localhost:${settings.WEB_PORT}`;
+    settings.FRONTEND_URL = `http://localhost:${settings.ECOM_PORT}`;
   }
   // Only the web app may read these two; the others keep their own PORT.
   return Object.fromEntries(
@@ -158,7 +158,7 @@ if (dryRun) {
   if (task === 'dev') {
     for (const app of apps.filter((item) => item.website)) {
       const url = `http://localhost:${ports[app.name][app.portName]}`;
-      console.log(`${app.name.padEnd(6)} ${url}  (${app.folder})`);
+      console.log(`${app.name.padEnd(9)} ${url}  (${app.folder})`);
     }
   }
 } else if (task === 'install') {

@@ -12,17 +12,8 @@ import AdminDealers from './AdminDealers.jsx'
 import AdminMonitor from './AdminMonitor.jsx'
 import AdminOrdersPos from './AdminOrdersPos.jsx'
 import AdminShops from './AdminShops.jsx'
-import MaterialRules from './MaterialRules.jsx'
-import {
-  call,
-  CATEGORIES,
-  openPdf,
-  rupees,
-  STATUS,
-  toPaise,
-  UNITS,
-  useData,
-} from './shared.js'
+import AdminServices from './AdminServices.jsx'
+import { call, openPdf, rupees, STATUS, toPaise, useData } from './shared.js'
 import { Action, Field, Form, JobList, Problem, SignedIn } from './ui.jsx'
 
 function Assign({ id, reload }) {
@@ -215,135 +206,12 @@ function Job({ id }) {
   )
 }
 
-function RateCard() {
-  const { data: items, error, reload } = useData('/admin/service-items')
-  const money = { type: 'number', min: '0', step: 'any' }
-
-  return (
-    <div className="admin-section">
-      <h2>Rate card (price and our cost per unit)</h2>
-      <Problem text={error} />
-      {items?.map((item) => (
-        <details key={item.id}>
-          <summary>
-            {item.name} {item.nameTe}: {rupees(item.ratePaise)}{' '}
-            {UNITS[item.unit]}
-            {!item.active && ' (hidden)'}
-          </summary>
-          <p>
-            Our cost: material {rupees(item.materialCostPaise)} +{' '}
-            {item.wastagePct}% wastage, labour {rupees(item.labourCostPaise)}
-          </p>
-          <Form
-            button="Change price and cost"
-            run={async (v) => {
-              await call(
-                `/admin/service-items/${item.id}`,
-                {
-                  ratePaise: toPaise(v.rate),
-                  materialCostPaise: toPaise(v.material),
-                  labourCostPaise: toPaise(v.labour),
-                  active: v.active === 'yes',
-                },
-                'PATCH',
-              )
-              reload()
-            }}
-          >
-            <Field
-              label="Selling price (Rs)"
-              name="rate"
-              {...money}
-              defaultValue={item.ratePaise / 100}
-            />
-            <Field
-              label="Material cost (Rs)"
-              name="material"
-              {...money}
-              defaultValue={item.materialCostPaise / 100}
-            />
-            <Field
-              label="Labour cost (Rs)"
-              name="labour"
-              {...money}
-              defaultValue={item.labourCostPaise / 100}
-            />
-            <label>
-              Show on website
-              <select name="active" defaultValue={item.active ? 'yes' : 'no'}>
-                <option value="yes">Yes</option>
-                <option value="no">No</option>
-              </select>
-            </label>
-          </Form>
-          <MaterialRules item={item} reload={reload} />
-        </details>
-      ))}
-      <Form
-        button="Add to rate card"
-        run={async (v) => {
-          await call('/admin/service-items', {
-            category: v.category,
-            name: v.name,
-            nameTe: v.nameTe,
-            unit: v.unit,
-            ratePaise: toPaise(v.rate),
-            materialCostPaise: toPaise(v.material),
-            labourCostPaise: toPaise(v.labour),
-            wastagePct: Number(v.wastage),
-            minUnits: Number(v.minUnits),
-          })
-          reload()
-        }}
-      >
-        <h2>New work type</h2>
-        <label>
-          Category
-          <select name="category">
-            {Object.entries(CATEGORIES).map(([key, name]) => (
-              <option value={key} key={key}>
-                {name}
-              </option>
-            ))}
-          </select>
-        </label>
-        <Field label="Name" name="name" />
-        <Field label="Telugu name" name="nameTe" required={false} />
-        <label>
-          Measured by
-          <select name="unit">
-            {Object.entries(UNITS).map(([key, name]) => (
-              <option value={key} key={key}>
-                {name}
-              </option>
-            ))}
-          </select>
-        </label>
-        <Field label="Selling price per unit (Rs)" name="rate" {...money} />
-        <Field label="Material cost per unit (Rs)" name="material" {...money} />
-        <Field label="Labour cost per unit (Rs)" name="labour" {...money} />
-        <Field
-          label="Material wastage %"
-          name="wastage"
-          {...money}
-          defaultValue="0"
-        />
-        <Field
-          label="Minimum units charged"
-          name="minUnits"
-          {...money}
-          defaultValue="0"
-        />
-      </Form>
-    </div>
-  )
-}
-
 const TABS = [
   ['monitor', 'Monitor & Commissions'],
   ['config', 'Customer App Config'],
   ['orders', 'Orders & POS'],
-  ['services', 'Services & Rate Card'],
+  ['services', 'Service requests'],
+  ['catalogue', 'Services & Materials'],
   ['shops', 'Shops & Categories'],
   ['dealers', 'Dealers & Leads'],
 ]
@@ -383,9 +251,9 @@ function Home() {
             <Field label="Name" name="name" />
             <Field label="Mobile number" name="phone" type="tel" />
           </Form>
-          <RateCard />
         </div>
       )}
+      {tab === 'catalogue' && <AdminServices />}
       {tab === 'shops' && <AdminShops />}
       {tab === 'dealers' && <AdminDealers />}
     </>

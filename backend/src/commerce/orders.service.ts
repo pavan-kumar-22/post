@@ -241,6 +241,12 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
               so.delivery_ref AS "deliveryRef",
               so.tracking_url AS "trackingUrl",
               so.accept_by AS "acceptBy",
+              CASE WHEN so.delivery_method = 'PICKUP' THEN
+                json_build_object(
+                  'phone', s.phone, 'street', s.street, 'city', s.city,
+                  'state', s.state, 'pincode', s.pincode
+                )
+              ELSE NULL END AS "pickupLocation",
               json_agg(json_build_object(
                 'name', i.name, 'qty', i.qty,
                 'unitPricePaise', i.unit_price_paise,
@@ -250,7 +256,7 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
          FROM ~.shop_orders so
          JOIN ~.shops s ON s.id = so.shop_id
          JOIN ~.order_items i ON i.shop_order_id = so.id
-        WHERE so.order_id = $1 GROUP BY so.id, s.name`,
+        WHERE so.order_id = $1 GROUP BY so.id, s.id`,
       [orderId],
     );
     const paymentMode =

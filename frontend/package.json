@@ -12,9 +12,12 @@
   "dependencies": {
     "@cashfreepayments/cashfree-js": "^1.0.7",
     "@googlemaps/js-api-loader": "^2.1.3",
+    "@tailwindcss/vite": "^4.3.5",
     "firebase": "^13.4.0",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "react-router-dom": "^7.18.7",
+    "tailwindcss": "^4.3.5"
   },
   "devDependencies": {
     "@types/react": "^19.3.0",

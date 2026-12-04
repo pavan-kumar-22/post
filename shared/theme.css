@@ -1,0 +1,193 @@
+/*
+ * The one place for the look of both websites.
+ * Change a colour in @theme and it changes everywhere.
+ */
+@theme {
+  /* Main colour: forest green (fencing) */
+  --color-brand-50: #eef7f1;
+  --color-brand-100: #d6ecde;
+  --color-brand-200: #aed9be;
+  --color-brand-500: #2f8a57;
+  --color-brand-600: #1f6f43;
+  --color-brand-700: #185936;
+  --color-brand-900: #0d2f1e;
+
+  /* Second colour: warm wood */
+  --color-accent-100: #fbecd5;
+  --color-accent-400: #e0a14a;
+  --color-accent-500: #c8842a;
+  --color-accent-700: #8a5716;
+
+  /* Page, cards, lines and text */
+  --color-page: #f7f6f2;
+  --color-surface: #ffffff;
+  --color-line: #e4e1d8;
+  --color-ink: #1c2420;
+  --color-muted: #66706a;
+
+  /* Messages */
+  --color-danger: #b3261e;
+  --color-danger-soft: #fdecea;
+  --color-warn-soft: #fff4d6;
+  --color-info-soft: #e6f0fb;
+
+  --radius-card: 1rem;
+  --radius-control: 0.625rem;
+  --shadow-card: 0 1px 2px rgb(20 40 30 / 6%), 0 6px 18px rgb(20 40 30 / 6%);
+  --font-sans:
+    'Inter', system-ui, 'Segoe UI', 'Noto Sans Telugu', 'Nirmala UI', sans-serif;
+}
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+  }
+  body {
+    @apply bg-page text-ink font-sans antialiased;
+    margin: 0;
+  }
+  h1 {
+    @apply text-2xl font-bold tracking-tight sm:text-3xl;
+  }
+  h2 {
+    @apply text-xl font-semibold;
+  }
+  h3 {
+    @apply text-base font-semibold;
+  }
+  a {
+    @apply text-brand-700;
+  }
+  label {
+    @apply flex flex-col gap-1 text-sm font-medium text-ink;
+  }
+  input:not([type='checkbox'], [type='radio'], [type='file']),
+  select,
+  textarea {
+    @apply w-full rounded-control border border-line bg-surface px-3 py-2.5 text-base font-normal text-ink outline-none;
+    min-height: 2.75rem;
+  }
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    @apply border-brand-500 ring-2 ring-brand-200;
+  }
+  input[type='checkbox'],
+  input[type='radio'] {
+    @apply size-4 accent-brand-600;
+  }
+  textarea {
+    min-height: 6rem;
+  }
+  /* Plain buttons inside older forms get the main button look. */
+  button:not([class]) {
+    @apply inline-flex min-h-11 cursor-pointer items-center justify-center self-start rounded-control bg-brand-600 px-4 py-2 text-sm font-semibold text-white hover:bg-brand-700 disabled:opacity-60;
+  }
+  table {
+    @apply w-full border-collapse text-sm;
+  }
+  th,
+  td {
+    @apply border-b border-line px-2 py-2 text-left;
+  }
+}
+
+@layer components {
+  .container-page {
+    @apply mx-auto w-full max-w-6xl px-4 sm:px-6;
+  }
+  .btn {
+    @apply inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-control border border-transparent px-4 py-2 text-sm font-semibold no-underline transition disabled:cursor-not-allowed disabled:opacity-60;
+  }
+  .btn-primary {
+    @apply bg-brand-600 text-white hover:bg-brand-700;
+  }
+  .btn-accent {
+    @apply bg-accent-500 text-white hover:bg-accent-700;
+  }
+  .btn-outline {
+    @apply border-line bg-surface text-ink hover:border-brand-500 hover:text-brand-700;
+  }
+  .btn-light {
+    @apply bg-surface text-brand-900 hover:bg-brand-50;
+  }
+  .btn-block {
+    @apply w-full;
+  }
+  .card {
+    @apply flex flex-col gap-3 rounded-card border border-line bg-surface p-4 shadow-card sm:p-6;
+  }
+  .badge {
+    @apply inline-flex items-center rounded-full px-2.5 py-1 text-xs font-semibold whitespace-nowrap;
+  }
+  .badge-new {
+    @apply bg-info-soft text-ink;
+  }
+  .badge-wait {
+    @apply bg-warn-soft text-accent-700;
+  }
+  .badge-good {
+    @apply bg-brand-100 text-brand-700;
+  }
+  .badge-done {
+    @apply bg-line text-muted;
+  }
+  .note {
+    @apply rounded-control bg-info-soft px-3 py-2 text-sm;
+  }
+  .error {
+    @apply rounded-control bg-danger-soft px-3 py-2 text-sm text-danger;
+  }
+  .grid-cards {
+    @apply grid gap-4 sm:grid-cols-2 lg:grid-cols-3;
+  }
+  .grid-form {
+    @apply grid gap-3 sm:grid-cols-2;
+  }
+
+  /* Used by the estimate, costing and material screens. */
+  .price {
+    @apply m-0 flex items-start justify-between gap-3 border-b border-line py-2 text-sm text-ink no-underline;
+  }
+  .stop {
+    @apply flex flex-col gap-2 rounded-control border border-line p-3;
+  }
+  .admin-section {
+    @apply flex flex-col gap-3;
+  }
+  .row-inline {
+    @apply flex flex-wrap gap-2;
+  }
+  details {
+    @apply rounded-control border border-line bg-surface px-3 py-2;
+  }
+  details > summary {
+    @apply cursor-pointer py-1 text-sm font-semibold;
+  }
+  /* Long office forms use two columns when there is room. */
+  @media (width >= 48rem) {
+    .admin-section form.card {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      align-items: end;
+    }
+    .admin-section form.card > :is(h2, h3, p, button) {
+      grid-column: 1 / -1;
+    }
+    .admin-section form.card > button {
+      justify-self: start;
+    }
+  }
+  details form.card {
+    @apply my-3 shadow-none;
+  }
+}
+
+@media print {
+  header,
+  nav,
+  aside,
+  button {
+    display: none !important;
+  }
+}

@@ -2,39 +2,51 @@ import {
   BadRequestException,
   Controller,
   Get,
-  Inject,
+  Param,
   Post,
+  Res,
   UploadedFile,
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
-import { ClientProxy } from '@nestjs/microservices';
 import { FileInterceptor } from '@nestjs/platform-express';
+import type { Response } from 'express';
 import { SignedInOrAdminKey } from '../commerce/auth.js';
-import { callService } from '../rpc.js';
-import { STORAGE_SERVICE } from './uploads.constants.js';
+import { StorageService } from '../integrations/storage/storage.service.js';
 
 const MAX_BYTES = 5 * 1024 * 1024;
 
-/** HTTP front door; the work happens in the storage microservice. */
-@Controller('uploads')
+@Controller()
 export class UploadsController {
-  constructor(@Inject(STORAGE_SERVICE) private readonly client: ClientProxy) {}
+  constructor(private readonly storage: StorageService) {}
 
-  @Get('mode')
+  @Get('uploads/mode')
   mode() {
-    return callService(this.client, 'storage.mode', {});
+    return { mode: this.storage.getMode() };
   }
 
-  @Post()
+  @Post('uploads')
   @UseGuards(SignedInOrAdminKey())
   @UseInterceptors(
     FileInterceptor('file', { limits: { fileSize: MAX_BYTES, files: 1 } }),
   )
   upload(@UploadedFile() file?: { buffer: Buffer }) {
     if (!file) throw new BadRequestException('Choose an image to upload');
-    return callService(this.client, 'storage.upload', {
-      data: file.buffer.toString('base64'),
+    return this.storage.upload(file.buffer);
+  }
+
+  /**
+   * Shows a stored image. Names are random and unguessable, so a link works
+   * like a private share link and can be used directly in <img>.
+   */
+  @Get('files/uploads/:name')
+  async file(@Param('name') name: string, @Res() res: Response) {
+    const found = await this.storage.locate(name);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    if (found.url) return res.redirect(found.url);
+    res.sendFile(found.path!, (error) => {
+      if (error && !res.headersSent) res.status(404).end();
     });
   }
 }

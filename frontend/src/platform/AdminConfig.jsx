@@ -38,7 +38,9 @@ export default function AdminConfig() {
           advancePercent: Number(form.advancePercent),
           leadExpiryMinutes: Number(form.leadExpiryMinutes),
           leadLockMonths: Number(form.leadLockMonths),
-          defaultCommerceCommissionBps: Number(form.defaultCommerceCommissionBps),
+          defaultCommerceCommissionBps: Number(
+            form.defaultCommerceCommissionBps,
+          ),
           dealerCommissionBps: Number(form.dealerCommissionBps),
           shopAcceptMinutes: Number(form.shopAcceptMinutes),
           returnWindowDays: Number(form.returnWindowDays),

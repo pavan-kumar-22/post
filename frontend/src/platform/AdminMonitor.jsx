@@ -223,7 +223,8 @@ export default function AdminMonitor() {
         {recentAudits.map((log) => (
           <p className="price" key={log.id}>
             <span>
-              <strong>{log.action}</strong> on {log.entity} ({log.entityId.slice(0, 8)})
+              <strong>{log.action}</strong> on {log.entity} (
+              {log.entityId.slice(0, 8)})
             </span>
             <small>{new Date(log.at).toLocaleString()}</small>
           </p>

@@ -13,6 +13,10 @@ async function bootstrap() {
   const allowed = process.env.CORS_ORIGINS?.split(',')
     .map((origin) => origin.trim())
     .filter(Boolean);
+  // Behind a proxy (Nginx, a load balancer) the real visitor address is used.
+  if (process.env.TRUST_PROXY) {
+    app.set('trust proxy', Number(process.env.TRUST_PROXY) || 1);
+  }
   app.enableCors({
     origin: (origin, callback) => {
       if (!origin) return callback(null, true);

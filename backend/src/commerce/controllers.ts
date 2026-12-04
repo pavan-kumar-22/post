@@ -23,8 +23,15 @@ import { FulfilmentService } from './fulfilment.service.js';
 import { OrdersService } from './orders.service.js';
 import { PosService } from './pos.service.js';
 import { RateCardService } from './rate-card.service.js';
+import { Limit } from '../rate-limit.js';
 import * as schemas from './schemas.js';
 import type {
+  Hold,
+  ReportRange,
+  WorkOrder,
+  ManualPayment,
+  MaterialChange,
+  NewMaterial,
   Refund,
   Assignment,
   ChangeOrderCreate,
@@ -68,12 +75,14 @@ export class AuthController {
   constructor(private readonly auth: AuthService) {}
 
   @Post('otp')
+  @UseGuards(Limit('OTP_LIMIT', 6, 10))
   otp(@Body({ schema: schemas.otpRequest }) body: { phone: string }) {
     return this.auth.requestOtp(body.phone);
   }
 
   @Post('login')
   @HttpCode(200)
+  @UseGuards(Limit('LOGIN_LIMIT', 20, 10))
   login(@Body({ schema: schemas.login }) body: Login) {
     return this.auth.login(body);
   }
@@ -505,6 +514,35 @@ export class AdminController {
     private readonly fulfilmentService: FulfilmentService,
   ) {}
 
+  @Get('materials')
+  materials() {
+    return this.rates.materials();
+  }
+
+  @Post('materials')
+  addMaterial(
+    @CurrentUser() user: User,
+    @Body({ schema: schemas.newMaterial }) body: NewMaterial,
+  ) {
+    return this.rates.addMaterial(user.id, body);
+  }
+
+  @Patch('materials/:id')
+  changeMaterial(
+    @CurrentUser() user: User,
+    @Param('id', { schema: id }) materialId: string,
+    @Body({ schema: schemas.materialChange }) body: MaterialChange,
+  ) {
+    return this.rates.changeMaterial(user.id, materialId, body);
+  }
+
+  /** Price, our cost and the material list for any size, before saving a quote. */
+  @Post('price-preview')
+  @HttpCode(200)
+  pricePreview(@Body({ schema: schemas.quote }) body: Quote) {
+    return this.rates.price(body.lines);
+  }
+
   @Get('service-items')
   serviceItems() {
     return this.rates.items();
@@ -521,6 +559,76 @@ export class AdminController {
     @Body({ schema: schemas.serviceItemChange }) body: ServiceItemChange,
   ) {
     return this.rates.change(itemId, body);
+  }
+
+  /** Site measurements, kept beside what the customer first sent. */
+  @Post('enquiries/:id/measurements')
+  @HttpCode(200)
+  adminMeasure(
+    @CurrentUser() user: User,
+    @Param('id', { schema: id }) enquiryId: string,
+    @Body({ schema: schemas.measurements }) body: Measurements,
+  ) {
+    return this.services.measure(user, enquiryId, body);
+  }
+
+  @Get('reports')
+  reports(@Query({ schema: schemas.reportRange }) range: ReportRange) {
+    return this.services.reports(range);
+  }
+
+  @Post('enquiries/:id/work-order')
+  @HttpCode(200)
+  workOrder(
+    @CurrentUser() user: User,
+    @Param('id', { schema: id }) enquiryId: string,
+    @Body({ schema: schemas.workOrder }) body: WorkOrder,
+  ) {
+    return this.services.saveWorkOrder(user.id, enquiryId, body);
+  }
+
+  @Post('enquiries/:id/hold')
+  @HttpCode(200)
+  hold(
+    @CurrentUser() user: User,
+    @Param('id', { schema: id }) enquiryId: string,
+    @Body({ schema: schemas.hold }) body: Hold,
+  ) {
+    return this.services.setHold(user.id, enquiryId, body);
+  }
+
+  @Post('enquiries/:id/quote-shared')
+  @HttpCode(200)
+  quoteShared(
+    @CurrentUser() user: User,
+    @Param('id', { schema: id }) enquiryId: string,
+  ) {
+    return this.services.markShared(user.id, enquiryId);
+  }
+
+  @Post('enquiries/:id/payments')
+  recordPayment(
+    @CurrentUser() user: User,
+    @Param('id', { schema: id }) enquiryId: string,
+    @Body({ schema: schemas.manualPayment }) body: ManualPayment,
+  ) {
+    return this.services.recordPayment(user.id, enquiryId, body);
+  }
+
+  /** Counts and money for the dashboard. */
+  @Get('overview')
+  overview() {
+    return this.services.overview();
+  }
+
+  @Post('enquiries/:id/progress')
+  @HttpCode(200)
+  adminProgress(
+    @CurrentUser() user: User,
+    @Param('id', { schema: id }) enquiryId: string,
+    @Body({ schema: schemas.progress }) body: Progress,
+  ) {
+    return this.services.addProgress(user, enquiryId, body);
   }
 
   @Get('enquiries/:id/costing')

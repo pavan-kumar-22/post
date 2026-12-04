@@ -1,13 +1,12 @@
 import { useCallback, useEffect, useState } from 'react'
+import { API_URL } from '../../../shared/config.js'
 import { api } from '../api.js'
 
 const TOKEN = 'sessionToken'
 
 export const getToken = () => localStorage.getItem(TOKEN)
 export const setToken = (token) =>
-  token
-    ? localStorage.setItem(TOKEN, token)
-    : localStorage.removeItem(TOKEN)
+  token ? localStorage.setItem(TOKEN, token) : localStorage.removeItem(TOKEN)
 
 /** Calls the API as the signed-in user. Pass `body` to send a POST. */
 export function call(path, body, method = body ? 'POST' : 'GET') {
@@ -24,7 +23,7 @@ export function call(path, body, method = body ? 'POST' : 'GET') {
 
 export async function openPdf(path) {
   const token = getToken()
-  const res = await fetch(`/api${path}`, {
+  const res = await fetch(`${API_URL}${path}`, {
     headers: token ? { authorization: `Bearer ${token}` } : {},
   })
   if (!res.ok) {

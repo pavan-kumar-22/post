@@ -8,8 +8,7 @@ export default function AddressFields({ nameLabel = 'Name' }) {
 
   const locate = () =>
     navigator.geolocation.getCurrentPosition(
-      ({ coords }) =>
-        setPoint({ lat: coords.latitude, lng: coords.longitude }),
+      ({ coords }) => setPoint({ lat: coords.latitude, lng: coords.longitude }),
       () => setProblem('Could not read your location: type it instead'),
     )
 

@@ -54,9 +54,7 @@ export default function QuickTest() {
       })
       // The message can arrive before this line runs, so don't overwrite it.
       setPush((current) =>
-        current.busy
-          ? { message: 'Sent. Waiting for it to arrive…' }
-          : current,
+        current.busy ? { message: 'Sent. Waiting for it to arrive…' } : current,
       )
     } catch (err) {
       setPush({ error: err.message })

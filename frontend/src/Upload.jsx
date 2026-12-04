@@ -41,9 +41,7 @@ export default function Upload() {
       const body = new FormData()
       body.append('file', file)
       // No content-type header: the browser sets it for file uploads.
-      setUploaded(
-        await api('/uploads', { method: 'POST', body, headers: {} }),
-      )
+      setUploaded(await api('/uploads', { method: 'POST', body, headers: {} }))
     } catch (err) {
       setError(err.message)
     } finally {

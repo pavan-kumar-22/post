@@ -41,16 +41,44 @@ export interface Rate {
   minUnits: number;
 }
 
-/** What the customer pays, and what the work is expected to cost us. */
-export function price(rate: Rate, measured: number) {
+export interface Costing {
+  method: 'RATE' | 'COST_PLUS';
+  /** COST_PLUS: added on top of our cost. */
+  marginBps: number;
+  /** Once for each job line. */
+  transportPaise: number;
+}
+
+/**
+ * The price of one job line once its materials are counted. A material the
+ * customer brings costs us nothing: with RATE pricing the price drops by what
+ * it would have cost, so our profit stays the same; with COST_PLUS it is simply
+ * not charged. The price never goes below labour and transport.
+ */
+export function priceJob(
+  rate: Rate,
+  costing: Costing,
+  measured: number,
+  /** Left out when the service has no material rules. */
+  materials?: { oursPaise: number; customerPaise: number },
+) {
   const charged = Math.max(measured, rate.minUnits);
   const material =
+    materials?.oursPaise ??
     measured * rate.materialCostPaise * (1 + rate.wastagePct / 100);
+  const labour = measured * rate.labourCostPaise;
+  const costPaise = Math.round(material + labour + costing.transportPaise);
+  const listed = Math.round(charged * rate.ratePaise + costing.transportPaise);
+  const customerPaise = materials?.customerPaise ?? 0;
+  const lowest = Math.min(listed, Math.round(labour + costing.transportPaise));
+  const amountPaise =
+    costing.method === 'COST_PLUS'
+      ? Math.round((costPaise * (10_000 + costing.marginBps)) / 10_000)
+      : Math.max(Math.round(listed - customerPaise), lowest);
   return {
-    units: charged,
-    amountPaise: Math.round(charged * rate.ratePaise),
-    // Cost follows the real size, not the minimum charge.
-    costPaise: Math.round(material + measured * rate.labourCostPaise),
+    units: costing.method === 'COST_PLUS' ? measured : charged,
+    amountPaise,
+    costPaise,
   };
 }
 

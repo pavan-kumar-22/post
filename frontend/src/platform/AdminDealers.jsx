@@ -49,8 +49,20 @@ export default function AdminDealers() {
         <Field label="Dealer mobile" name="phone" type="tel" />
         <Field label="City" name="city" />
         <Field label="Pincode" name="pincode" pattern="[1-9][0-9]{5}" />
-        <Field label="Latitude" name="lat" type="number" step="any" defaultValue="17.9689" />
-        <Field label="Longitude" name="lng" type="number" step="any" defaultValue="79.5941" />
+        <Field
+          label="Latitude"
+          name="lat"
+          type="number"
+          step="any"
+          defaultValue="17.9689"
+        />
+        <Field
+          label="Longitude"
+          name="lng"
+          type="number"
+          step="any"
+          defaultValue="79.5941"
+        />
         <Field
           label="Lead commission %"
           name="commission"

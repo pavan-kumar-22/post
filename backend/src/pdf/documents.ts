@@ -148,6 +148,13 @@ export function counterReceipt(bill: {
   );
 }
 
+/** Printed on a quotation, before there is a signed contract. */
+const QUOTE_TERMS = [
+  'This quotation is valid for 15 days.',
+  'Payment: 10% advance after approval, 60% before the work starts and 30% after completion.',
+  'Changes in size, material or work after approval are priced and approved separately.',
+];
+
 export function serviceDocument(
   brand: Brand,
   job: {
@@ -188,15 +195,13 @@ export function serviceDocument(
       ['Paid', job.paidPaise],
       ['Balance', Math.max(0, job.totalPaise - job.paidPaise)],
     ]),
-    ...(job.terms.length
-      ? [
-          {
-            type: 'text',
-            title: 'Terms',
-            lines: job.terms.map((term, i) => `${i + 1}. ${term}`),
-          },
-        ]
-      : []),
+    {
+      type: 'text',
+      title: contract ? 'Terms' : 'Payment terms and conditions',
+      lines: (job.terms.length ? job.terms : QUOTE_TERMS).map(
+        (term, i) => `${i + 1}. ${term}`,
+      ),
+    },
     ...(contract
       ? [
           {
@@ -206,6 +211,47 @@ export function serviceDocument(
           },
         ]
       : []),
+  ]);
+}
+
+export function paymentReceipt(
+  brand: Brand,
+  r: {
+    number: string;
+    date: string;
+    requestNo: string;
+    customer: Party;
+    purpose: string;
+    method: string;
+    reference: string;
+    receivedPaise: number;
+    paidTillNowPaise: number;
+    contractPaise: number;
+  },
+) {
+  return page(`receipt-${r.number}`, [
+    header('PAYMENT RECEIPT', brand.appName),
+    {
+      type: 'fields',
+      columns: 2,
+      items: [
+        field('Receipt no', r.number),
+        field('Date', r.date, 'date'),
+        field('Received from', `${r.customer.name} ${r.customer.phone}`),
+        field('Request', r.requestNo),
+        field('Payment for', r.purpose),
+        field(
+          'Paid by',
+          `${r.method}${r.reference ? ` · ${r.reference}` : ''}`,
+        ),
+      ],
+    },
+    totals([
+      ['Amount received', r.receivedPaise, true],
+      ['Contract value', r.contractPaise],
+      ['Received so far', r.paidTillNowPaise],
+      ['Balance', Math.max(0, r.contractPaise - r.paidTillNowPaise)],
+    ]),
   ]);
 }
 

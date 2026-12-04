@@ -56,6 +56,16 @@ export class PdfController {
     sendPdf(res, await this.pdf.serviceDocument(user, enquiryId, 'CONTRACT'));
   }
 
+  @Get('enquiries/:id/payments/:paymentId')
+  async receiptPdf(
+    @CurrentUser() user: User,
+    @Param('id', { schema: id }) enquiryId: string,
+    @Param('paymentId', { schema: id }) paymentId: string,
+    @Res() res: Response,
+  ) {
+    sendPdf(res, await this.pdf.paymentReceipt(user, enquiryId, paymentId));
+  }
+
   @Get('settlements/:id')
   async settlementPdf(
     @CurrentUser() user: User,

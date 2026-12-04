@@ -34,7 +34,7 @@ export class ConfigService {
 
   defaults(): PlatformConfig {
     return {
-      appName: process.env.APP_BRAND_NAME || 'Nirman Bazaar',
+      appName: process.env.APP_BRAND_NAME || 'Fencing & Wood Works',
       customerAppMode: 'BOTH',
       enabledServiceCategories: DEFAULT_CATEGORIES,
       serviceGstPercent: Number(process.env.SERVICE_GST_PERCENT || 0),

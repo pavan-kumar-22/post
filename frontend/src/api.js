@@ -1,10 +1,12 @@
+import { API_URL } from '../../shared/config.js'
+
 export async function api(path, options = {}) {
   const token = localStorage.getItem('sessionToken')
   const baseHeaders =
     options.body instanceof FormData
       ? {}
       : { 'content-type': 'application/json' }
-  const response = await fetch(`/api${path}`, {
+  const response = await fetch(`${API_URL}${path}`, {
     ...options,
     headers: {
       ...baseHeaders,

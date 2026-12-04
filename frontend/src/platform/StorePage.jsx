@@ -149,8 +149,7 @@ export default function StorePage() {
       <Problem text={error} />
       {products?.length === 0 && <p>No products found.</p>}
       {products?.map((product) => {
-        const qty =
-          cart.find((line) => line.productId === product.id)?.qty ?? 0
+        const qty = cart.find((line) => line.productId === product.id)?.qty ?? 0
         return (
           <div className="price" key={product.id}>
             <span>

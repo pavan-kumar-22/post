@@ -40,8 +40,7 @@ function Orders({ onChange }) {
           <p>
             {order.address.name} · {order.address.phone}
             <br />
-            {order.address.street}, {order.address.city}{' '}
-            {order.address.pincode}
+            {order.address.street}, {order.address.city} {order.address.pincode}
           </p>
           {order.deliveryRef && (
             <p className="order-id">Delivery {order.deliveryRef}</p>
@@ -170,7 +169,13 @@ function Products() {
         </label>
         <Field label="Name" name="name" />
         <Field label="Description" name="description" required={false} />
-        <Field label="Price (Rs)" name="price" type="number" min="1" step="any" />
+        <Field
+          label="Price (Rs)"
+          name="price"
+          type="number"
+          min="1"
+          step="any"
+        />
         <Field label="Weight in grams" name="weight" type="number" min="1" />
         <Field label="Stock now" name="stock" type="number" min="0" />
         <Field

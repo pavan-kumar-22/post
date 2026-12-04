@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import {
   BadRequestException,
   ConflictException,
@@ -21,20 +22,28 @@ import type {
   Assignment,
   ChangeOrderCreate,
   Expense,
+  Hold,
+  ManualPayment,
   Measurements,
   MilestonesSetup,
   NewEnquiry,
   Progress,
   Quote,
+  ReportRange,
   SignContract,
+  WorkOrder,
 } from './schemas.js';
 
-const COLUMNS = `e.id, e.category, e.description, e.address, e.status,
+const COLUMNS = `e.id, e.request_no AS "requestNo", e.details, e.photos, e.category, e.description, e.address, e.status,
   e.staff_id AS "staffId", e.dealer_id AS "dealerId",
   e.fulfilment_type AS "fulfilmentType", e.visit_at AS "visitAt",
   e.measurements, e.quote, e.quote_version AS "quoteVersion",
   e.estimate, e.total_paise AS "totalPaise",
-  e.contract, e.signed_at AS "signedAt", e.created_at AS "createdAt"`;
+  e.contract, e.signed_at AS "signedAt", e.created_at AS "createdAt",
+  e.work_order_no AS "workOrderNo", e.start_on::text AS "startOn",
+  e.expected_on::text AS "expectedOn", e.crew, e.on_hold AS "onHold",
+  e.hold_reason AS "holdReason", e.supervisor_id AS "supervisorId",
+  (SELECT name FROM ~.users WHERE id = e.supervisor_id) AS "supervisorName"`;
 
 export interface SavedQuote {
   lines: PricedLine[];
@@ -46,8 +55,28 @@ export interface SavedQuote {
 const DEFAULT_CONTRACT_TERMS = [
   'Work proceeds only after customer approval, OTP contract confirmation, and advance payment.',
   'Any size, material, or scope change after contract signing requires an approved Change Order.',
-  'Payments follow agreed project milestones with photo verification.',
+  'Payment: 10% advance after approval, 60% before the work starts and 30% after completion, unless other stages are written on the contract.',
 ];
+
+/** The usual terms, naming anything the customer is bringing. */
+function contractTerms(quote: SavedQuote | null) {
+  const brought = quote?.lines.flatMap((line) => line.customerSupplies ?? []);
+  if (!brought?.length) return DEFAULT_CONTRACT_TERMS;
+  const list = brought.map((m) => `${m.name} ${m.qty} ${m.unit}`).join(', ');
+  return [
+    ...DEFAULT_CONTRACT_TERMS,
+    `The customer supplies: ${list}. We do not guarantee material we did not supply.`,
+  ];
+}
+
+/** The usual payment plan of a contract. */
+const PAYMENT_PLAN = [
+  { title: 'Advance after approval', percent: 10, dueOn: 'PROGRESS' },
+  { title: 'Before work starts', percent: 60, dueOn: 'START' },
+  { title: 'After completion', percent: 30, dueOn: 'COMPLETION' },
+] as const;
+
+type Purpose = 'ADVANCE' | 'MILESTONE' | 'FINAL';
 
 @Injectable()
 export class ServicesService {
@@ -67,14 +96,17 @@ export class ServicesService {
       : null;
     const [row] = await this.db.query(
       `INSERT INTO ~.enquiries
-         (customer_id, category, description, address, estimate)
-       VALUES ($1, $2, $3, $4, $5) RETURNING id, status`,
+         (customer_id, category, description, address, estimate, details, photos)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       RETURNING id, request_no AS "requestNo", status`,
       [
         user.id,
         enquiry.category,
         enquiry.description,
         JSON.stringify(enquiry.address),
         estimate && JSON.stringify(estimate),
+        JSON.stringify(enquiry.details ?? {}),
+        JSON.stringify(enquiry.photos),
       ],
     );
     return row;
@@ -134,7 +166,12 @@ export class ServicesService {
           ).map((item) =>
             isAdmin
               ? item
-              : { name: item.name, unit: item.unit, qty: item.qty },
+              : {
+                  name: item.name,
+                  unit: item.unit,
+                  qty: item.qty,
+                  customerSupplied: item.customerSupplied,
+                },
           )
         : undefined;
     if (!isAdmin && enquiry.quote) {
@@ -149,12 +186,22 @@ export class ServicesService {
       [id],
     );
     const payments = await this.db.query(
-      `SELECT purpose, amount_paise AS "amountPaise", status, created_at AS "createdAt"
+      `SELECT id, purpose, amount_paise AS "amountPaise", status, method,
+              reference, created_at AS "createdAt"
          FROM ~.service_payments WHERE enquiry_id = $1 ORDER BY created_at`,
       [id],
     );
+    // The customer opening their quotation is recorded once.
+    if (isCustomer && !isAdmin) {
+      await this.db.query(
+        `UPDATE ~.service_quotations SET viewed_at = now()
+          WHERE enquiry_id = $1 AND status IN ('SENT', 'APPROVED')
+            AND viewed_at IS NULL`,
+        [id],
+      );
+    }
     const quotations = await this.db.query(
-      `SELECT version, subtotal_paise AS "subtotalPaise",
+      `SELECT version, shared_at AS "sharedAt", viewed_at AS "viewedAt", subtotal_paise AS "subtotalPaise",
               gst_paise AS "gstPaise", total_paise AS "totalPaise",
               status, valid_until AS "validUntil", created_at AS "createdAt"
          FROM ~.service_quotations
@@ -165,7 +212,8 @@ export class ServicesService {
     );
     const milestones = await this.db.query(
       `SELECT id, seq, title, percent, amount_paise AS "amountPaise",
-              status, proof_urls AS "proofUrls", paid_at AS "paidAt",
+              status, due_on AS "dueOn", proof_urls AS "proofUrls",
+              paid_at AS "paidAt",
               approved_at AS "approvedAt"
          FROM ~.service_milestones WHERE enquiry_id = $1 ORDER BY seq`,
       [id],
@@ -187,6 +235,29 @@ export class ServicesService {
     };
   }
 
+  /** Requests by status, money collected, and money still to come. */
+  async overview() {
+    const statuses = await this.db.query<{ status: string; count: number }>(
+      'SELECT status, count(*)::int AS count FROM ~.enquiries GROUP BY status',
+    );
+    const [money] = await this.db.query<{
+      collectedPaise: number;
+      pendingPaise: number;
+    }>(
+      `WITH paid AS (
+         SELECT enquiry_id, sum(amount_paise) AS amount
+           FROM ~.service_payments WHERE status = 'PAID' GROUP BY enquiry_id
+       )
+       SELECT COALESCE(sum(p.amount), 0)::bigint AS "collectedPaise",
+              COALESCE(sum(GREATEST(e.total_paise - COALESCE(p.amount, 0), 0))
+                FILTER (WHERE e.status IN ('APPROVED', 'ADVANCE_PAID',
+                  'IN_PROGRESS', 'WORK_DONE', 'COMPLETED')), 0)::bigint
+                AS "pendingPaise"
+         FROM ~.enquiries e LEFT JOIN paid p ON p.enquiry_id = e.id`,
+    );
+    return { statuses, ...money };
+  }
+
   async assign(id: string, { staffId, visitAt }: Assignment) {
     const [staff] = await this.db.query(
       `SELECT 1 FROM ~.user_roles
@@ -204,10 +275,11 @@ export class ServicesService {
   }
 
   async measure(user: User, id: string, { items }: Measurements) {
-    await this.mustBeAssigned(user, id);
+    const isAdmin = user.roles.includes('ADMIN');
+    if (!isAdmin) await this.mustBeAssigned(user, id);
     return this.change(
       id,
-      ['ASSIGNED', 'MEASURED', 'QUOTE_DRAFT'],
+      [...(isAdmin ? ['NEW'] : []), 'ASSIGNED', 'MEASURED', 'QUOTE_DRAFT'],
       'MEASURED',
       'measurements = $4, quote = NULL, total_paise = NULL',
       [JSON.stringify(items)],
@@ -226,10 +298,9 @@ export class ServicesService {
         'SELECT quote_version, status FROM ~.enquiries WHERE id = $1 FOR UPDATE',
         [id],
       );
-      if (
-        !current ||
-        !['MEASURED', 'QUOTE_DRAFT', 'QUOTED'].includes(current.status)
-      ) {
+      const open = ['MEASURED', 'QUOTE_DRAFT', 'QUOTED'];
+      if (user.roles.includes('ADMIN')) open.push('NEW', 'ASSIGNED');
+      if (!current || !open.includes(current.status)) {
         throw new ConflictException(
           'That step is not possible at the current stage',
         );
@@ -319,6 +390,206 @@ export class ServicesService {
     };
   }
 
+  /** The confirmed job: who does it, and when. Can be changed until it ends. */
+  async saveWorkOrder(actorId: string, id: string, order: WorkOrder) {
+    if (order.supervisorId) {
+      const [staff] = await this.db.query(
+        `SELECT 1 FROM ~.user_roles WHERE user_id = $1 AND role = 'FIELD_STAFF'`,
+        [order.supervisorId],
+      );
+      if (!staff) throw new BadRequestException('Choose a team member');
+    }
+    return this.db.transaction(async (query) => {
+      const [row] = await query<{ workOrderNo: string }>(
+        `UPDATE ~.enquiries SET
+           work_order_no = COALESCE(work_order_no, 'WO-' ||
+             to_char(now() AT TIME ZONE 'Asia/Kolkata', 'YYYY') || '-' ||
+             to_char(nextval('~.work_order_numbers'), 'FM999990000')),
+           work_order_at = COALESCE(work_order_at, now()),
+           supervisor_id = $2, crew = $3::jsonb, start_on = $4, expected_on = $5
+         WHERE id = $1
+           AND status IN ('ADVANCE_PAID', 'IN_PROGRESS', 'WORK_DONE')
+         RETURNING work_order_no AS "workOrderNo"`,
+        [
+          id,
+          order.supervisorId ?? null,
+          JSON.stringify(order.crew),
+          order.startOn,
+          order.expectedOn,
+        ],
+      );
+      if (!row) {
+        throw new ConflictException(
+          'A work order can be made once the advance is received',
+        );
+      }
+      await this.config.audit(query, actorId, 'enquiries', id, 'WORK_ORDER', {
+        ...order,
+      });
+      return row;
+    });
+  }
+
+  async setHold(actorId: string, id: string, { hold, reason }: Hold) {
+    return this.db.transaction(async (query) => {
+      const [row] = await query(
+        `UPDATE ~.enquiries SET on_hold = $2, hold_reason = $3
+          WHERE id = $1 AND status IN ('ADVANCE_PAID', 'IN_PROGRESS', 'WORK_DONE')
+          RETURNING on_hold AS "onHold"`,
+        [id, hold, hold ? reason : ''],
+      );
+      if (!row) {
+        throw new ConflictException('Only work that has started can be held');
+      }
+      await this.config.audit(query, actorId, 'enquiries', id, 'HOLD', {
+        hold,
+        reason,
+      });
+      return row;
+    });
+  }
+
+  /**
+   * Business figures. Requests and contracts are counted by the date the
+   * request came in; money received by the date it was received.
+   */
+  async reports({ from, to }: ReportRange) {
+    const range = (column: string) =>
+      `($1::date IS NULL OR ${column} >= $1::date) AND ($2::date IS NULL OR ${column} < $2::date + 1)`;
+    const args = [from ?? null, to ?? null];
+    const [funnel] = await this.db.query<{
+      requests: number;
+      quoted: number;
+      contracts: number;
+      contractPaise: number;
+    }>(
+      `SELECT count(*)::int AS requests,
+              count(*) FILTER (WHERE status NOT IN ('NEW', 'LEAD_SENT',
+                'ASSIGNED', 'MEASURED', 'QUOTE_DRAFT'))::int AS quoted,
+              count(*) FILTER (WHERE signed_at IS NOT NULL)::int AS contracts,
+              COALESCE(sum(total_paise) FILTER (WHERE signed_at IS NOT NULL), 0)
+                ::bigint AS "contractPaise"
+         FROM ~.enquiries e WHERE ${range('e.created_at')}`,
+      args,
+    );
+    const byCategory = await this.db.query(
+      `SELECT category, count(*)::int AS requests,
+              count(*) FILTER (WHERE signed_at IS NOT NULL)::int AS contracts,
+              COALESCE(sum(total_paise) FILTER (WHERE signed_at IS NOT NULL), 0)
+                ::bigint AS "contractPaise"
+         FROM ~.enquiries e WHERE ${range('e.created_at')}
+        GROUP BY category ORDER BY requests DESC`,
+      args,
+    );
+    const [collected] = await this.db.query<{ total: number }>(
+      `SELECT COALESCE(sum(amount_paise), 0)::bigint AS total
+         FROM ~.service_payments p
+        WHERE status = 'PAID' AND ${range('p.created_at')}`,
+      args,
+    );
+    const byMethod = await this.db.query(
+      `SELECT method, count(*)::int AS payments,
+              sum(amount_paise)::bigint AS "totalPaise"
+         FROM ~.service_payments p
+        WHERE status = 'PAID' AND ${range('p.created_at')}
+        GROUP BY method ORDER BY 3 DESC`,
+      args,
+    );
+    // Still to collect on every signed job that is not closed, as of now.
+    const [outstanding] = await this.db.query<{ total: number }>(
+      `SELECT COALESCE(sum(GREATEST(e.total_paise - COALESCE(
+                (SELECT sum(amount_paise) FROM ~.service_payments
+                  WHERE enquiry_id = e.id AND status = 'PAID'), 0), 0)), 0)
+                ::bigint AS total
+         FROM ~.enquiries e
+        WHERE e.signed_at IS NOT NULL AND e.status <> 'CLOSED'`,
+    );
+    const expenses = await this.db.query(
+      `SELECT x.type, sum(x.amount_paise)::bigint AS "totalPaise"
+         FROM ~.enquiry_expenses x JOIN ~.enquiries e ON e.id = x.enquiry_id
+        WHERE ${range('e.created_at')} GROUP BY x.type ORDER BY 2 DESC`,
+      args,
+    );
+    const rows = await this.db.query<{
+      id: string;
+      requestNo: string;
+      customer: string;
+      category: string;
+      status: string;
+      totalPaise: number;
+      quote: SavedQuote | null;
+      actualPaise: number;
+    }>(
+      `SELECT e.id, e.request_no AS "requestNo", e.address->>'name' AS customer,
+              e.category, e.status, e.total_paise AS "totalPaise", e.quote,
+              COALESCE((SELECT sum(amount_paise) FROM ~.enquiry_expenses
+                         WHERE enquiry_id = e.id), 0)::bigint AS "actualPaise"
+         FROM ~.enquiries e
+        WHERE e.signed_at IS NOT NULL AND ${range('e.created_at')}
+        ORDER BY e.created_at DESC LIMIT 300`,
+      args,
+    );
+    // Sales leave out GST. Cost is what was spent, or what was expected.
+    const jobs = rows.map(({ quote, actualPaise, ...row }) => {
+      const sales = quote?.subtotalPaise ?? row.totalPaise;
+      const expected = (quote?.lines ?? []).reduce(
+        (sum, line) => sum + (line.costPaise ?? 0),
+        0,
+      );
+      const cost = actualPaise > 0 ? actualPaise : expected;
+      return {
+        ...row,
+        salesPaise: sales,
+        costPaise: cost,
+        costIs: actualPaise > 0 ? 'ACTUAL' : 'EXPECTED',
+        profitPaise: sales - cost,
+      };
+    });
+    const customers = await this.db.query(
+      `SELECT u.name, u.phone, count(*)::int AS requests,
+              count(*) FILTER (WHERE e.signed_at IS NOT NULL)::int AS contracts,
+              COALESCE(sum(e.total_paise) FILTER (WHERE e.signed_at IS NOT NULL), 0)
+                ::bigint AS "contractPaise"
+         FROM ~.enquiries e JOIN ~.users u ON u.id = e.customer_id
+        WHERE ${range('e.created_at')}
+        GROUP BY u.id ORDER BY 5 DESC, 3 DESC LIMIT 20`,
+      args,
+    );
+    return {
+      funnel,
+      byCategory,
+      money: {
+        collectedPaise: collected.total,
+        outstandingPaise: outstanding.total,
+        byMethod,
+      },
+      expenses,
+      jobs,
+      profit: {
+        salesPaise: jobs.reduce((sum, job) => sum + job.salesPaise, 0),
+        costPaise: jobs.reduce((sum, job) => sum + job.costPaise, 0),
+        profitPaise: jobs.reduce((sum, job) => sum + job.profitPaise, 0),
+      },
+      customers,
+    };
+  }
+
+  /** The office gave the quotation to the customer outside the app. */
+  async markShared(actorId: string, id: string) {
+    const [row] = await this.db.query(
+      `UPDATE ~.service_quotations SET shared_at = now()
+        WHERE enquiry_id = $1
+          AND version = (SELECT quote_version FROM ~.enquiries WHERE id = $1)
+        RETURNING version, shared_at AS "sharedAt"`,
+      [id],
+    );
+    if (!row) throw new NotFoundException('There is no quotation to share');
+    await this.db.transaction((query) =>
+      this.config.audit(query, actorId, 'enquiries', id, 'SHARE_QUOTE', {}),
+    );
+    return row;
+  }
+
   async sendQuote(id: string) {
     return this.db.transaction(async (query) => {
       const row = await this.change(
@@ -402,8 +673,9 @@ export class ServicesService {
         status: string;
         total_paise: number;
         quote_version: number;
+        quote: SavedQuote | null;
       }>(
-        'SELECT status, total_paise, quote_version FROM ~.enquiries WHERE id = $1 FOR UPDATE',
+        'SELECT status, total_paise, quote_version, quote FROM ~.enquiries WHERE id = $1 FOR UPDATE',
         [id],
       );
       if (!['QUOTED', 'APPROVED'].includes(enquiry.status)) {
@@ -415,7 +687,7 @@ export class ServicesService {
         otpVerified: true,
         quoteVersion: enquiry.quote_version,
         totalPaise: enquiry.total_paise,
-        terms: DEFAULT_CONTRACT_TERMS,
+        terms: contractTerms(enquiry.quote),
         signedAt: new Date().toISOString(),
       };
       await query(
@@ -432,6 +704,13 @@ export class ServicesService {
           WHERE enquiry_id = $1 AND version = $2`,
         [id, enquiry.quote_version],
       );
+      const [planned] = await query(
+        'SELECT 1 FROM ~.service_milestones WHERE enquiry_id = $1 LIMIT 1',
+        [id],
+      );
+      if (!planned) {
+        await this.insertStages(query, id, enquiry.total_paise, PAYMENT_PLAN);
+      }
       await this.config.audit(
         query,
         user.id,
@@ -476,25 +755,12 @@ export class ServicesService {
           WHERE enquiry_id = $1 AND status <> 'PAID'`,
         [id],
       );
-      const created = [];
-      let allotted = 0;
-      for (let i = 0; i < milestones.length; i++) {
-        const m = milestones[i];
-        // The last stage takes the rounding difference.
-        const amount: number =
-          i === milestones.length - 1
-            ? enquiry.total_paise - allotted
-            : advanceAmount(enquiry.total_paise, m.percent);
-        allotted += amount;
-        const [row] = await query(
-          `INSERT INTO ~.service_milestones
-             (enquiry_id, seq, title, percent, amount_paise, status)
-           VALUES ($1, $2, $3, $4, $5, $6)
-           RETURNING id, seq, title, percent, amount_paise AS "amountPaise", status`,
-          [id, i + 1, m.title, m.percent, amount, i === 0 ? 'DUE' : 'LOCKED'],
-        );
-        created.push(row);
-      }
+      const created = await this.insertStages(
+        query,
+        id,
+        enquiry.total_paise,
+        milestones,
+      );
       await this.config.audit(
         query,
         actorId,
@@ -566,6 +832,23 @@ export class ServicesService {
     const isAdmin = user.roles.includes('ADMIN');
     if (!isAdmin) await this.mustBeAssigned(user, id);
     return this.db.transaction(async (query) => {
+      const [held] = await query(
+        'SELECT 1 FROM ~.enquiries WHERE id = $1 AND on_hold',
+        [id],
+      );
+      if (held) {
+        throw new ConflictException('This job is on hold: resume it first');
+      }
+      const [unpaid] = await query(
+        `SELECT title FROM ~.service_milestones
+          WHERE enquiry_id = $1 AND due_on = 'START' AND status <> 'PAID'`,
+        [id],
+      );
+      if (unpaid) {
+        throw new ConflictException(
+          'The payment due before starting the work has not been received',
+        );
+      }
       const result = await this.change(
         id,
         ['ADVANCE_PAID', 'IN_PROGRESS'],
@@ -593,9 +876,10 @@ export class ServicesService {
           WHERE id = (
             SELECT id FROM ~.service_milestones
              WHERE enquiry_id = $1 AND status = 'LOCKED'
+               AND (due_on = 'PROGRESS' OR (due_on = 'COMPLETION' AND $3))
              ORDER BY seq LIMIT 1
           )`,
-        [id, JSON.stringify(progress.photoUrls)],
+        [id, JSON.stringify(progress.photoUrls), progress.percent === 100],
       );
       return result;
     });
@@ -691,66 +975,7 @@ export class ServicesService {
   async pay(user: User, id: string) {
     await this.mustOwn(user.id, id);
     await this.confirmPayments(id);
-    const [enquiry] = await this.db.query<{
-      status: string;
-      total_paise: number;
-      address: { name: string; phone: string };
-      paid: number;
-      signed: boolean;
-    }>(
-      `SELECT e.status, e.total_paise, e.address,
-              COALESCE((SELECT sum(amount_paise) FROM ~.service_payments
-                         WHERE enquiry_id = e.id AND status = 'PAID'), 0)
-                ::bigint AS paid,
-              COALESCE(e.signed_at IS NOT NULL
-                AND (e.contract->>'quoteVersion')::int = e.quote_version
-                AND (e.contract->>'totalPaise')::bigint = e.total_paise, false)
-                AS signed
-         FROM ~.enquiries e WHERE e.id = $1`,
-      [id],
-    );
-    const [dueMilestone] = await this.db.query<{
-      id: string;
-      amount_paise: number;
-    }>(
-      `SELECT id, amount_paise FROM ~.service_milestones
-        WHERE enquiry_id = $1 AND status = 'DUE' ORDER BY seq LIMIT 1`,
-      [id],
-    );
-
-    const cfg = await this.config.get();
-    let purpose: 'ADVANCE' | 'MILESTONE' | 'FINAL' | undefined;
-    let amount = 0;
-    let milestoneId: string | null = null;
-
-    if (enquiry.status === 'APPROVED') {
-      // A change order after signing needs a new signature before any money.
-      if (!enquiry.signed && enquiry.paid === 0) {
-        throw new ConflictException('Sign the contract first');
-      }
-      purpose = 'ADVANCE';
-      amount = dueMilestone
-        ? dueMilestone.amount_paise
-        : advanceAmount(enquiry.total_paise, cfg.advancePercent);
-      milestoneId = dueMilestone?.id ?? null;
-    } else if (
-      ['ADVANCE_PAID', 'IN_PROGRESS', 'WORK_DONE'].includes(enquiry.status) &&
-      dueMilestone
-    ) {
-      purpose = 'MILESTONE';
-      amount = Math.min(
-        dueMilestone.amount_paise,
-        enquiry.total_paise - enquiry.paid,
-      );
-      milestoneId = dueMilestone.id;
-    } else if (enquiry.status === 'COMPLETED') {
-      purpose = 'FINAL';
-      amount = enquiry.total_paise - enquiry.paid;
-    }
-
-    if (!purpose || amount <= 0) {
-      throw new ConflictException('No payment is due now');
-    }
+    const { enquiry, purpose, amount, milestoneId } = await this.due(id);
     const mode =
       process.env.CASHFREE_ENV === 'production' ? 'production' : 'sandbox';
 
@@ -793,7 +1018,7 @@ export class ServicesService {
       amountPaise: amount,
       name: enquiry.address.name,
       phone: enquiry.address.phone,
-      returnPath: `/services/${id}`,
+      returnPath: `/requests/${id}`,
     });
     try {
       await this.db.query(
@@ -821,6 +1046,58 @@ export class ServicesService {
       paymentSessionId: payment.paymentSessionId,
       mode: payment.mode,
     };
+  }
+
+  /** Cash, bank or UPI money the office has checked it received. */
+  async recordPayment(actorId: string, id: string, payment: ManualPayment) {
+    await this.confirmPayments(id);
+    const { purpose, amount, milestoneId } = await this.due(id);
+    if (payment.amountPaise !== amount) {
+      throw new BadRequestException(
+        `The amount due now is Rs ${(amount / 100).toFixed(2)}`,
+      );
+    }
+    const { dealerCommissionBps } = await this.config.get();
+    return this.db.transaction(async (query) => {
+      // An online attempt for the same stage is no longer expected.
+      await query(
+        `UPDATE ~.service_payments SET status = 'SUPERSEDED'
+          WHERE enquiry_id = $1 AND status = 'PENDING'`,
+        [id],
+      );
+      const [row] = await query<{ id: string }>(
+        `INSERT INTO ~.service_payments (enquiry_id, purpose, milestone_id,
+           amount_paise, payment_ref, payment_session_id, status, method,
+           reference, verified_by)
+         VALUES ($1, $2, $3, $4, $5, '', 'PAID', $6, $7, $8) RETURNING id`,
+        [
+          id,
+          purpose,
+          milestoneId,
+          amount,
+          `manual-${randomUUID()}`,
+          payment.method,
+          payment.reference,
+          actorId,
+        ],
+      );
+      await this.settle(
+        query,
+        id,
+        { purpose, milestone_id: milestoneId, amount_paise: amount },
+        'BANK',
+        dealerCommissionBps,
+      );
+      await this.config.audit(
+        query,
+        actorId,
+        'enquiries',
+        id,
+        'RECORD_PAYMENT',
+        { amountPaise: amount, method: payment.method },
+      );
+      return { id: row.id, purpose, amountPaise: amount };
+    });
   }
 
   /** Called immediately by payment webhooks. */
@@ -869,39 +1146,165 @@ export class ServicesService {
           [payment.id],
         );
         if (!claimed.length) return;
-        if (payment.milestone_id) {
-          await query(
-            `UPDATE ~.service_milestones SET status = 'PAID', paid_at = now()
-              WHERE id = $1`,
-            [payment.milestone_id],
-          );
-        }
-        if (payment.purpose === 'ADVANCE') {
-          await query(
-            `UPDATE ~.enquiries SET status = 'ADVANCE_PAID'
-              WHERE id = $1 AND status = 'APPROVED'`,
-            [enquiryId],
-          );
-        } else if (payment.purpose === 'FINAL') {
-          await query(
-            `UPDATE ~.enquiries SET status = 'CLOSED'
-              WHERE id = $1 AND status = 'COMPLETED'`,
-            [enquiryId],
-          );
-        }
-        // Held for the customer until the work it pays for is approved.
-        await postLedger(query, `enquiry:${enquiryId}`, [
-          { account: 'GATEWAY_RECEIVABLE', debit: payment.amount_paise },
-          { account: 'CUSTOMER_LIABILITY', credit: payment.amount_paise },
-        ]);
-        await releaseEarnings(query, enquiryId, dealerCommissionBps);
+        await this.settle(
+          query,
+          enquiryId,
+          payment,
+          'GATEWAY_RECEIVABLE',
+          dealerCommissionBps,
+        );
       });
     }
   }
 
+  /** The stage the customer should pay now. */
+  private async due(id: string) {
+    const [enquiry] = await this.db.query<{
+      status: string;
+      total_paise: number;
+      address: { name: string; phone: string };
+      paid: number;
+      signed: boolean;
+    }>(
+      `SELECT e.status, e.total_paise, e.address,
+              COALESCE((SELECT sum(amount_paise) FROM ~.service_payments
+                         WHERE enquiry_id = e.id AND status = 'PAID'), 0)
+                ::bigint AS paid,
+              COALESCE(e.signed_at IS NOT NULL
+                AND (e.contract->>'quoteVersion')::int = e.quote_version
+                AND (e.contract->>'totalPaise')::bigint = e.total_paise, false)
+                AS signed
+         FROM ~.enquiries e WHERE e.id = $1`,
+      [id],
+    );
+    if (!enquiry) throw new NotFoundException('Enquiry not found');
+    const [stage] = await this.db.query<{
+      id: string;
+      amount_paise: number;
+    }>(
+      `SELECT id, amount_paise FROM ~.service_milestones
+        WHERE enquiry_id = $1 AND status = 'DUE' ORDER BY seq LIMIT 1`,
+      [id],
+    );
+    const { advancePercent } = await this.config.get();
+
+    let purpose: Purpose | undefined;
+    let amount = 0;
+    if (enquiry.status === 'APPROVED') {
+      // A change order after signing needs a new signature before any money.
+      if (!enquiry.signed && enquiry.paid === 0) {
+        throw new ConflictException('Sign the contract first');
+      }
+      purpose = 'ADVANCE';
+      amount = stage
+        ? stage.amount_paise
+        : advanceAmount(enquiry.total_paise, advancePercent);
+    } else if (
+      ['ADVANCE_PAID', 'IN_PROGRESS', 'WORK_DONE'].includes(enquiry.status) &&
+      stage
+    ) {
+      purpose = 'MILESTONE';
+      amount = Math.min(stage.amount_paise, enquiry.total_paise - enquiry.paid);
+    } else if (enquiry.status === 'COMPLETED') {
+      purpose = 'FINAL';
+      amount = enquiry.total_paise - enquiry.paid;
+    }
+    if (!purpose || amount <= 0) {
+      throw new ConflictException('No payment is due now');
+    }
+    return { enquiry, purpose, amount, milestoneId: stage?.id ?? null };
+  }
+
+  /** What follows from money that has really arrived. */
+  private async settle(
+    query: Query,
+    enquiryId: string,
+    payment: {
+      purpose: Purpose;
+      milestone_id: string | null;
+      amount_paise: number;
+    },
+    account: 'GATEWAY_RECEIVABLE' | 'BANK',
+    dealerCommissionBps: number,
+  ) {
+    if (payment.milestone_id) {
+      await query(
+        `UPDATE ~.service_milestones SET status = 'PAID', paid_at = now()
+          WHERE id = $1`,
+        [payment.milestone_id],
+      );
+      // The part due before starting opens as soon as the one before is paid.
+      await query(
+        `UPDATE ~.service_milestones SET status = 'DUE'
+          WHERE id = (SELECT id FROM ~.service_milestones
+                       WHERE enquiry_id = $1 AND status = 'LOCKED'
+                       ORDER BY seq LIMIT 1)
+            AND due_on = 'START'`,
+        [enquiryId],
+      );
+    }
+    if (payment.purpose === 'ADVANCE') {
+      await query(
+        `UPDATE ~.enquiries SET status = 'ADVANCE_PAID'
+          WHERE id = $1 AND status = 'APPROVED'`,
+        [enquiryId],
+      );
+    } else if (payment.purpose === 'FINAL') {
+      await query(
+        `UPDATE ~.enquiries SET status = 'CLOSED'
+          WHERE id = $1 AND status = 'COMPLETED'`,
+        [enquiryId],
+      );
+    }
+    // Held for the customer until the work it pays for is approved.
+    await postLedger(query, `enquiry:${enquiryId}`, [
+      { account, debit: payment.amount_paise },
+      { account: 'CUSTOMER_LIABILITY', credit: payment.amount_paise },
+    ]);
+    await releaseEarnings(query, enquiryId, dealerCommissionBps);
+  }
+
+  private async insertStages(
+    query: Query,
+    id: string,
+    totalPaise: number,
+    stages: readonly { title: string; percent: number; dueOn?: string }[],
+  ) {
+    const created = [];
+    let allotted = 0;
+    for (let i = 0; i < stages.length; i++) {
+      const stage = stages[i];
+      // The last stage takes the rounding difference.
+      const amount: number =
+        i === stages.length - 1
+          ? totalPaise - allotted
+          : advanceAmount(totalPaise, stage.percent);
+      allotted += amount;
+      const [row] = await query(
+        `INSERT INTO ~.service_milestones
+           (enquiry_id, seq, title, percent, amount_paise, status, due_on)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         RETURNING id, seq, title, percent, amount_paise AS "amountPaise", status`,
+        [
+          id,
+          i + 1,
+          stage.title,
+          stage.percent,
+          amount,
+          i === 0 ? 'DUE' : 'LOCKED',
+          stage.dueOn ?? 'PROGRESS',
+        ],
+      );
+      created.push(row);
+    }
+    return created;
+  }
+
   private list(where: string, values: unknown[]) {
     return this.db.query(
-      `SELECT e.id, e.category, e.description, e.status,
+      `SELECT e.id, e.request_no AS "requestNo", e.category, e.description,
+              e.status, e.quote_version AS "quoteVersion",
+              e.work_order_no AS "workOrderNo", e.on_hold AS "onHold",
               e.fulfilment_type AS "fulfilmentType",
               e.visit_at AS "visitAt", e.address,
               e.total_paise AS "totalPaise",

@@ -1,1 +1,0 @@
-export const WHATSAPP_SERVICE = Symbol('WHATSAPP_SERVICE');

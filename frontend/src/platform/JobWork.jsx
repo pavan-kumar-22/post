@@ -89,8 +89,13 @@ export function MaterialList({ items }) {
         </thead>
         <tbody>
           {items.map((item) => (
-            <tr key={`${item.name}-${item.unit}-${item.unitCostPaise}`}>
-              <td>{item.name}</td>
+            <tr
+              key={`${item.name}-${item.unit}-${item.unitCostPaise}-${item.customerSupplied}`}
+            >
+              <td>
+                {item.name}
+                {item.customerSupplied && ' (customer brings)'}
+              </td>
               <td>
                 {item.qty} {item.unit}
               </td>
@@ -131,7 +136,13 @@ export function ExpenseForm({ path, reload }) {
           <option value="OTHER">Other</option>
         </select>
       </label>
-      <Field label="Amount (Rs)" name="amount" type="number" min="1" step="any" />
+      <Field
+        label="Amount (Rs)"
+        name="amount"
+        type="number"
+        min="1"
+        step="any"
+      />
       <Field label="Note" name="note" />
     </Form>
   )

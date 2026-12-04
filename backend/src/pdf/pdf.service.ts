@@ -1,44 +1,33 @@
 import {
   ForbiddenException,
-  Inject,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { ClientProxy } from '@nestjs/microservices';
 import type { User } from '../commerce/auth.js';
 import { ConfigService } from '../commerce/config.service.js';
 import { DatabaseService } from '../commerce/database.service.js';
 import type { SavedQuote } from '../commerce/services.service.js';
-import { callService } from '../rpc.js';
+import { PdfService } from '../integrations/pdf/pdf.service.js';
 import {
   counterReceipt,
+  paymentReceipt,
   orderInvoice,
   serviceDocument,
   settlementStatement,
 } from './documents.js';
-import { PDF_SERVICE } from './pdf.constants.js';
-
-interface PdfReply {
-  filename: string;
-  contentType: string;
-  size: number;
-  base64: string;
-}
 
 @Injectable()
 export class PdfGatewayService {
   constructor(
-    @Inject(PDF_SERVICE) private readonly client: ClientProxy,
+    private readonly engine: PdfService,
     private readonly db: DatabaseService,
     private readonly config: ConfigService,
   ) {}
 
   renderRaw(payload: object) {
-    return callService(
-      this.client,
-      'pdf.generate',
-      payload,
-    ) as Promise<PdfReply>;
+    // The PDF code reads plain JSON: database dates become text first.
+    const plain: unknown = JSON.parse(JSON.stringify(payload));
+    return this.engine.generate(plain);
   }
 
   async orderInvoice(user: User, orderId: string) {
@@ -295,6 +284,60 @@ export class PdfGatewayService {
         commissionPaise: row.commission_paise,
         refundsPaise: row.refunds_paise,
         netPaise: row.net_payable_paise,
+      }),
+    );
+  }
+
+  /** The receipt of one payment that has really been received. */
+  async paymentReceipt(user: User, enquiryId: string, paymentId: string) {
+    const [row] = await this.db.query<{
+      customer_id: string;
+      request_no: string;
+      address: { name: string; phone: string };
+      total_paise: number;
+      purpose: string;
+      method: string;
+      reference: string;
+      amount_paise: number;
+      created_at: string;
+      earlier: number;
+      position: number;
+    }>(
+      `SELECT e.customer_id, e.request_no, e.address, e.total_paise,
+              p.purpose, p.method, p.reference, p.amount_paise, p.created_at,
+              (SELECT COALESCE(sum(x.amount_paise), 0)::bigint
+                 FROM ~.service_payments x
+                WHERE x.enquiry_id = e.id AND x.status = 'PAID'
+                  AND x.created_at <= p.created_at) AS earlier,
+              (SELECT count(*)::int FROM ~.service_payments x
+                WHERE x.enquiry_id = e.id AND x.status = 'PAID'
+                  AND x.created_at <= p.created_at) AS position
+         FROM ~.service_payments p
+         JOIN ~.enquiries e ON e.id = p.enquiry_id
+        WHERE p.id = $1 AND p.enquiry_id = $2 AND p.status = 'PAID'`,
+      [paymentId, enquiryId],
+    );
+    if (!row) throw new NotFoundException('Receipt not found');
+    if (!user.roles.includes('ADMIN') && row.customer_id !== user.id) {
+      throw new NotFoundException('Receipt not found');
+    }
+    const names: Record<string, string> = {
+      ADVANCE: 'Advance',
+      MILESTONE: 'Stage payment',
+      FINAL: 'Final payment',
+    };
+    return this.renderRaw(
+      paymentReceipt(await this.config.get(), {
+        number: `RCT-${row.request_no}-${row.position}`,
+        date: row.created_at,
+        requestNo: row.request_no,
+        customer: row.address,
+        purpose: names[row.purpose] ?? row.purpose,
+        method: row.method,
+        reference: row.reference,
+        receivedPaise: row.amount_paise,
+        paidTillNowPaise: row.earlier,
+        contractPaise: row.total_paise,
       }),
     );
   }
